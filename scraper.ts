@@ -9,6 +9,8 @@ import {
   invalidateArticleCaches,
 } from "./server/services/cache.js";
 import { childLogger } from "./server/services/logger.js";
+import { cleanText, htmlToParagraphs, saveFeedTexts, type StoredText } from "./server/services/articleReader.js";
+import { noteVisit, USER_AGENT } from "./server/services/politeness.js";
 
 const log = childLogger({ module: "scraper" });
 
@@ -19,9 +21,30 @@ export interface ScrapedArticle {
   source: string;
 }
 
-const parser = new Parser();
+const parser = new Parser({ timeout: 5000, headers: { "User-Agent": USER_AGENT } });
 
-const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+/** Longest any single source may hold up a scrape. */
+const SOURCE_TIMEOUT_MS = 12_000;
+
+/** Resolve to an empty list if a source takes too long, so one site can't stall the rest. */
+export async function withSourceTimeout(
+  source: string,
+  work: Promise<ScrapedArticle[]>,
+  ms = SOURCE_TIMEOUT_MS,
+): Promise<ScrapedArticle[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<ScrapedArticle[]>((resolve) => {
+    timer = setTimeout(() => {
+      log.warn({ source, timeoutMs: ms }, "Source timed out");
+      resolve([]);
+    }, ms);
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const axiosInstance = axios.create({
   timeout: 10000,
@@ -35,40 +58,44 @@ const axiosInstance = axios.create({
   }
 });
 
-// Helper to parse RSS using rss-parser with axios content fetching (which succeeds where rss-parser directly gets 403 on Cloudflare)
-export async function fetchRssFeed(url: string): Promise<any[]> {
+interface FeedItem {
+  title: string;
+  link: string;
+  pubDate: string;
+  /** Full article HTML, if the feed carries it. */
+  html: string;
+  excerpt: string;
+}
+
+export async function fetchRssFeed(url: string): Promise<FeedItem[]> {
   try {
-    const response = await axiosInstance.get(url, {
-      headers: {
-        "Referer": "https://www.google.com/"
-      }
-    });
+    const response = await axiosInstance.get(url);
     const feed = await parser.parseString(response.data);
-    return (feed.items || []).map(item => ({
+    return (feed.items || []).map((item) => ({
       title: item.title?.trim() || "No Title",
       link: item.link?.trim() || url,
-      pubDate: item.pubDate || item.isoDate || new Date().toISOString(),
-      excerpt: item.contentSnippet || item.content || ""
+      pubDate: item.pubDate || item.isoDate || "",
+      html: (item as Record<string, string>)["content:encoded"] || "",
+      excerpt: item.contentSnippet || "",
     }));
-  } catch (err: any) {
-    // Suppress verbose 403 warning logs. Cloudflare or Wordfence may block in serverless environments; fail silently.
-    if (err.message?.includes("403")) {
-      return [];
-    }
-    
-    // Fallback directly to parser if axios gets blocked for any reason
-    try {
-      const feed = await parser.parseURL(url);
-      return (feed.items || []).map(item => ({
-        title: item.title?.trim() || "No Title",
-        link: item.link?.trim() || url,
-        pubDate: item.pubDate || item.isoDate || new Date().toISOString(),
-        excerpt: item.contentSnippet || item.content || ""
-      }));
-    } catch (err2: any) {
-      return [];
-    }
+  } catch (err) {
+    log.warn({ err: (err as Error).message, url }, "Failed to fetch feed");
+    return [];
   }
+}
+
+/** Headlines from a feed. Any article text it carries is kept for the article reader. */
+async function fetchFeedArticles(url: string, source: string): Promise<ScrapedArticle[]> {
+  const items = await fetchRssFeed(url);
+  const texts: Record<string, StoredText> = {};
+  for (const item of items) {
+    const full = htmlToParagraphs(item.html, "p").filter((p) => !/^The post .* appeared first on/.test(p));
+    const excerpt = cleanText(item.excerpt.split(/The post .* appeared first on/)[0]);
+    if (full.length > 0) texts[item.link] = { paragraphs: full, basis: "article" };
+    else if (excerpt) texts[item.link] = { paragraphs: [excerpt], basis: "excerpt" };
+  }
+  await saveFeedTexts(source, texts);
+  return items.map(({ title, link, pubDate }) => ({ title: cleanText(title), link, pubDate, source }));
 }
 
 // 1. Trinidad Express Scraper
@@ -92,14 +119,14 @@ export async function fetchExpress(): Promise<ScrapedArticle[]> {
         }
 
         const fullUrl = href.startsWith("http") ? href : `https://trinidadexpress.com${href}`;
-        const title = $(el).text().trim().replace(/\s+/g, " ");
+        const title = cleanText($(el).text());
 
         if (title && title.length > 10 && !seen.has(fullUrl)) {
           seen.add(fullUrl);
           articles.push({
             title,
             link: fullUrl,
-            pubDate: new Date().toISOString(), // Express doesn't show date in local list, default to current/scraped date
+            pubDate: $(el).closest("article").find("time[datetime]").attr("datetime") || "",
             source: "Trinidad Express"
           });
         }
@@ -117,6 +144,7 @@ export async function fetchExpress(): Promise<ScrapedArticle[]> {
 export async function fetchGuardian(): Promise<ScrapedArticle[]> {
   try {
     const url = "https://www.guardian.co.tt/";
+    noteVisit(new URL(url).hostname);
     const response = await axiosInstance.get(url);
     const $ = cheerio.load(response.data);
     const articles: ScrapedArticle[] = [];
@@ -148,14 +176,14 @@ export async function fetchGuardian(): Promise<ScrapedArticle[]> {
         }
 
         // Clean up title from common noise (e.g. if it concatenated author name or "by ...")
-        title = title.replace(/\s+/g, " ");
+        title = cleanText(title);
 
         if (title && title.length > 12 && !seen.has(fullUrl)) {
           seen.add(fullUrl);
           articles.push({
             title,
             link: fullUrl,
-            pubDate: new Date().toISOString(), // Scraped date
+            pubDate: "", // Not on the front page; the article reader finds it
             source: "Trinidad Guardian"
           });
         }
@@ -221,46 +249,28 @@ export async function fetchNewsday(): Promise<ScrapedArticle[]> {
 
 // 4. CNC3 News Feed (RSS)
 export async function fetchCNC3(): Promise<ScrapedArticle[]> {
-  const items = await fetchRssFeed("https://www.cnc3.co.tt/feed/");
-  return items.map(item => ({
-    title: item.title,
-    link: item.link,
-    pubDate: item.pubDate,
-    source: "CNC3 News"
-  }));
+  return fetchFeedArticles("https://www.cnc3.co.tt/feed/", "CNC3 News");
 }
 
 // 5. TTT News Feed (RSS)
 export async function fetchTTT(): Promise<ScrapedArticle[]> {
-  const items = await fetchRssFeed("https://ttt.live/feed/");
-  return items.map(item => ({
-    title: item.title,
-    link: item.link,
-    pubDate: item.pubDate,
-    source: "TTT News"
-  }));
+  return fetchFeedArticles("https://www.ttt.live/feed/", "TTT News");
 }
 
 // 6. Wired868 Feed (RSS)
 export async function fetchWired868(): Promise<ScrapedArticle[]> {
-  const items = await fetchRssFeed("https://wired868.com/feed/");
-  return items.map(item => ({
-    title: item.title,
-    link: item.link,
-    pubDate: item.pubDate,
-    source: "Wired868"
-  }));
+  return fetchFeedArticles("https://wired868.com/feed/", "Wired868");
 }
 
 // Aggregates all news from all sources in parallel
 export async function fetchAllNews(): Promise<ScrapedArticle[]> {
   const [express, guardian, cnc3, ttt, wired868, newsday] = await Promise.all([
-    fetchExpress(),
-    fetchGuardian(),
-    fetchCNC3(),
-    fetchTTT(),
-    fetchWired868(),
-    fetchNewsday()
+    withSourceTimeout("Trinidad Express", fetchExpress()),
+    withSourceTimeout("Trinidad Guardian", fetchGuardian()),
+    withSourceTimeout("CNC3 News", fetchCNC3()),
+    withSourceTimeout("TTT News", fetchTTT()),
+    withSourceTimeout("Wired868", fetchWired868()),
+    withSourceTimeout("Newsday", fetchNewsday())
   ]);
 
   return [

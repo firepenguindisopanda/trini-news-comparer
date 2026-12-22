@@ -95,6 +95,8 @@ export interface ProgressPayload {
   metadata?: Record<string, unknown>;
 }
 
+const MAX_EVENT_BYTES = 9_000;
+
 /**
  * Publish a progress event for a comparison job.
  *
@@ -106,6 +108,11 @@ export async function publishProgress(
   payload: ProgressPayload,
 ): Promise<boolean> {
   const channel = `news-comparer-${sessionId}`;
+  // Pusher rejects events over 10 KB. The page fetches full results by polling.
+  if (Buffer.byteLength(JSON.stringify(payload)) > MAX_EVENT_BYTES) {
+    const { metadata: _tooBig, ...rest } = payload;
+    payload = rest;
+  }
   return publish(channel, `progress:${payload.stage}`, payload as unknown as Record<string, unknown>);
 }
 

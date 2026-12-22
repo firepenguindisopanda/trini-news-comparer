@@ -57,6 +57,7 @@ function stageToStatus(stage: string): JobStatus {
       return "scraping";
     case "articleMatcher":
       return "matching";
+    case "articleReader":
     case "sourceAnalysts":
       return "analyzing";
     case "synthesizer":
@@ -124,6 +125,7 @@ export function useComparisonJob(
     const stages = [
       "topicExpander",
       "articleMatcher",
+      "articleReader",
       "sourceAnalysts",
       "synthesizer",
       "verifier",

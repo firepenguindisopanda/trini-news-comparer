@@ -37,6 +37,12 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
 // Pusher config - set via Vite env
 const PUSHER_CONFIGURED = Boolean(import.meta.env.VITE_PUSHER_KEY);
 
+const VERIFICATION_LABELS: Record<NewsComparisonResult["verificationStatus"], string> = {
+  verified: "Automatic check passed",
+  flagged: "Automatic check found issues",
+  not_checked: "Not checked",
+};
+
 export default function App() {
   const [topic, setTopic] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -56,7 +62,7 @@ export default function App() {
   // Pusher-powered real-time progress (only if configured)
   const jobState = useComparisonJob(PUSHER_CONFIGURED ? sessionId : null);
   
-  // When Pusher is not configured, fall back to polling
+  // The status endpoint is the reliable path; Pusher only adds live progress
   const [pollInterval, setPollInterval] = useState<ReturnType<typeof setInterval> | null>(null);
 
   // Load history from localStorage
@@ -91,9 +97,10 @@ export default function App() {
     fetchScrapedArticles();
   }, []);
 
-  // Poll fallback: check session status every 3s when Pusher isn't available
+  // Poll for the result every 3s. This runs even with Pusher on, because events
+  // can be missed (published before we subscribe) or dropped (over 10 KB).
   useEffect(() => {
-    if (!loading || !sessionId || PUSHER_CONFIGURED) {
+    if (!loading || !sessionId) {
       if (pollInterval) {
         clearInterval(pollInterval);
         setPollInterval(null);
@@ -132,7 +139,7 @@ export default function App() {
 
     setPollInterval(interval);
     return () => clearInterval(interval);
-  }, [loading, sessionId, topic, PUSHER_CONFIGURED]);
+  }, [loading, sessionId, topic]);
 
   // Listen for Pusher completion
   useEffect(() => {
@@ -245,7 +252,7 @@ export default function App() {
 
           <div className="flex items-center space-x-4 text-xs text-slate-400 font-mono">
             <div>
-              <span className="font-semibold text-slate-600">Sources:</span> Express, Guardian, Newsday, Loop, CNC3
+              <span className="font-semibold text-slate-600">Sources:</span> Express, Guardian, CNC3, TTT, Wired868, Newsday (archive)
             </div>
             <button
               onClick={() => setAboutOpen(true)}
@@ -543,7 +550,7 @@ export default function App() {
                     Trinidad and Tobago Media Coverage Workspace
                   </h3>
                   <p className="text-sm text-slate-500 max-w-md leading-relaxed mb-6">
-                    Select one of our live Tobago/Trinidad presets on the left sidebar, or input a custom news event to compare coverage from the Express, Guardian, and Newsday directly.
+                    Select one of our live Tobago/Trinidad presets on the left sidebar, or input a custom news event to compare coverage across Trinidad and Tobago newsrooms.
                   </p>
                   
                   {/* Tip banner */}
@@ -568,7 +575,7 @@ export default function App() {
                   {/* The Objective Context Summary (Upper Card) */}
                   <div className="bg-white rounded-3xl p-6 md:p-8 border border-slate-200/80 shadow-xs relative overflow-hidden">
                     <div className="absolute right-0 top-0 bg-red-600 text-white font-mono text-[9px] uppercase tracking-wider px-3 py-1 font-bold rounded-bl-xl shadow-xs">
-                      Live Search Analyzed
+                      {result.analysisStatus === "unavailable" ? "Headlines only" : "AI analysis"}
                     </div>
                     
                     <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 flex items-center mb-1">
@@ -587,11 +594,43 @@ export default function App() {
                     <div className="mt-4 pt-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between text-[11px] font-mono text-slate-400 gap-2">
                       <span>Live Audit Timestamp: {formatTimestamp(result.lastUpdated)}</span>
                       <span className="flex items-center text-slate-500 bg-slate-50 px-2 py-0.5 rounded-sm">
-                        <Scale className="w-3.5 h-3.5 mr-1" /> Grounded Side-by-Side Newsroom Matrix
+                        <Scale className="w-3.5 h-3.5 mr-1" /> {VERIFICATION_LABELS[result.verificationStatus]}
                       </span>
                     </div>
                   </div>
 
+                  {result.verificationIssues.length > 0 && (
+                    <div className="bg-amber-50 border border-amber-200 text-amber-900 p-4 rounded-md text-xs">
+                      <h4 className="font-bold mb-1">Issues found by the automatic check</h4>
+                      <ul className="list-disc pl-4 space-y-1">
+                        {result.verificationIssues.map((issue, i) => <li key={i}>{issue}</li>)}
+                      </ul>
+                    </div>
+                  )}
+
+                  {result.analysisStatus === "unavailable" && result.matchedHeadlines.length > 0 && (
+                    <ul className="bg-white border border-slate-200 rounded-md divide-y divide-slate-100">
+                      {result.matchedHeadlines.map((article) => (
+                        <li key={article.link} className="p-4">
+                          <span className="text-xs font-semibold text-slate-500">{article.source}</span>
+                          <a
+                            href={article.link}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block text-sm font-semibold text-slate-900 hover:text-red-700 underline"
+                          >
+                            {article.title}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {result.analysisStatus !== "unavailable" && (<>
+                  <p className="bg-amber-50 border border-amber-200 text-amber-900 p-4 rounded-md text-xs">
+                    Written by AI from the articles listed on each card. Quotes are checked against the source text,
+                    but descriptions can still be wrong. Read the linked articles before relying on them.
+                  </p>
                   {/* The Big Slate Comparative Synthesis Cards */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {/* Perspective Slant differences */}
@@ -600,38 +639,41 @@ export default function App() {
                         <Scale className="w-3.5 h-3.5 mr-1" />
                         Deconstructed Framing & Slant
                       </h4>
-                      <p className="text-xs text-slate-350 leading-relaxed font-sans font-light">
-                        {result.synthesis.overallAnalysis}
-                      </p>
-                      {result.synthesis.claims && result.synthesis.claims.length > 0 && (
-                        <div className="mt-3 pt-3 border-t border-red-800/30">
-                          <p className="text-[9px] uppercase tracking-wider text-red-400/70 font-bold mb-1.5">Claim Sources</p>
-                          <ul className="space-y-1">
-                            {result.synthesis.claims.map((c, i) => (
-                              <li key={i} className="text-[10px] text-slate-400 leading-tight flex items-start gap-1">
-                                <span className="text-red-400/60 mt-0.5">•</span>
-                                <span>
-                                  <span className="text-slate-300">{c.claim}</span>
-                                  <span className="text-red-400/60"> - </span>
-                                  <span className="text-red-400/80 font-semibold">{c.sourceName}</span>
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
+                      {result.synthesis.claims.length === 0 ? (
+                        <p className="text-sm text-slate-200 leading-relaxed">{result.synthesis.overallAnalysis}</p>
+                      ) : (
+                        <ul className="space-y-4">
+                          {result.synthesis.claims.map((claim, i) => (
+                            <li key={i} className="text-sm text-slate-100 leading-relaxed">
+                              {claim.text}
+                              {claim.evidence.map((e, j) => (
+                                <a
+                                  key={j}
+                                  href={e.articleUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={e.articleTitle}
+                                  className="block mt-1 pl-3 border-l border-slate-600 text-xs text-slate-300 hover:text-white"
+                                >
+                                  {e.sourceName}: <span className="underline">“{e.quote}”</span>
+                                </a>
+                              ))}
+                            </li>
+                          ))}
+                        </ul>
                       )}
                     </div>
 
                     {/* How to read takeaway */}
-                    <div className="bg-slate-100 border border-slate-200 p-6 rounded-md">
+                    {result.synthesis.keyTakeaway && <div className="bg-slate-100 border border-slate-200 p-6 rounded-md">
                       <h4 className="text-xs uppercase font-bold tracking-widest text-slate-500 flex items-center mb-2.5">
                         <Award className="w-3.5 h-3.5 mr-1" />
                         Journalism Audit Takeaway
                       </h4>
                       <p className="text-xs text-slate-600 leading-relaxed italic pr-2 font-medium">
-                        &ldquo;{result.synthesis.keyTakeaway}&rdquo;
+                        {result.synthesis.keyTakeaway}
                       </p>
-                    </div>
+                    </div>}
                   </div>
 
                   {/* Headlines Title */}
@@ -651,6 +693,7 @@ export default function App() {
                       <NewsSourceCard key={idx} source={src} />
                     ))}
                   </div>
+                  </>)}
 
                 </motion.div>
               )}

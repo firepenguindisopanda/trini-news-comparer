@@ -13,6 +13,7 @@ import { Redis } from "@upstash/redis";
 import { Request, Response, NextFunction } from "express";
 
 import { childLogger } from "../services/logger.js";
+import { redisCredentials } from "../services/redisConfig.js";
 
 const log = childLogger({ module: "rateLimiter" });
 
@@ -30,14 +31,13 @@ export interface RateLimiterOptions {
 // ---------------------------------------------------------------------------
 
 function createRedis(): Redis | null {
-  const url = process.env.UPSTASH_REDIS_URL;
-  const token = process.env.UPSTASH_REDIS_TOKEN;
-  if (!url || !token) {
-    log.warn("UPSTASH_REDIS_URL/TOKEN not set - rate limiting disabled");
+  const credentials = redisCredentials();
+  if (!credentials) {
+    log.warn("UPSTASH_REDIS_REST_URL/TOKEN not set - rate limiting disabled");
     return null;
   }
   try {
-    return new Redis({ url, token });
+    return new Redis(credentials);
   } catch (err) {
     log.error({ err }, "Failed to initialise Redis for rate limiter");
     return null;

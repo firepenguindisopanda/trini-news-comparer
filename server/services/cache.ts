@@ -11,6 +11,7 @@
 
 import { Redis } from "@upstash/redis";
 import { childLogger } from "./logger.js";
+import { redisCredentials } from "./redisConfig.js";
 
 const log = childLogger({ module: "cache" });
 
@@ -23,16 +24,14 @@ let client: Redis | null = null;
 function getClient(): Redis | null {
   if (client) return client;
 
-  const url = process.env.UPSTASH_REDIS_URL;
-  const token = process.env.UPSTASH_REDIS_TOKEN;
-
-  if (!url || !token) {
-    log.warn("UPSTASH_REDIS_URL or UPSTASH_REDIS_TOKEN not set - caching disabled");
+  const credentials = redisCredentials();
+  if (!credentials) {
+    log.warn("UPSTASH_REDIS_REST_URL or UPSTASH_REDIS_REST_TOKEN not set - caching disabled");
     return null;
   }
 
   try {
-    client = new Redis({ url, token });
+    client = new Redis(credentials);
     log.info("Upstash Redis client initialised");
     return client;
   } catch (err) {
@@ -62,7 +61,7 @@ export const TTL = {
 // Generic helpers
 //
 
-async function cacheGet<T>(key: string): Promise<T | null> {
+export async function cacheGet<T>(key: string): Promise<T | null> {
   const r = getClient();
   if (!r) return null;
 
@@ -78,7 +77,7 @@ async function cacheGet<T>(key: string): Promise<T | null> {
   }
 }
 
-async function cacheSet(
+export async function cacheSet(
   key: string,
   value: unknown,
   ttlSeconds: number,
@@ -190,7 +189,8 @@ export async function invalidateArticleCaches(): Promise<void> {
 //
 
 function comparisonKey(topicHash: string): string {
-  return `compare:result:${topicHash}`;
+  // Bump the version when the result shape changes. v4 has cited evidence.
+  return `compare:result:v5:${topicHash}`;
 }
 
 /** Simple hash for topic normalisation (not crypto-secure, just for keys). */
@@ -268,7 +268,7 @@ export async function setCachedFinancialBrief(data: unknown): Promise<void> {
 //
 
 function checkpointKey(topicHash: string, stageName: string): string {
-  return `cmp:${topicHash}:stage:${stageName}`;
+  return `cmp:v4:${topicHash}:stage:${stageName}`;
 }
 
 /** Compute a quick content hash for the article set (for invalidation). */

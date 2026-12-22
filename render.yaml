@@ -32,9 +32,9 @@ services:
         value: production
       - key: NVIDIA_NIM_API_KEY
         sync: false
-      - key: UPSTASH_REDIS_URL
+      - key: UPSTASH_REDIS_REST_URL
         sync: false
-      - key: UPSTASH_REDIS_TOKEN
+      - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
       - key: PUSHER_APP_ID
         sync: false
@@ -63,9 +63,9 @@ services:
   #   envVars:
   #     - key: NODE_ENV
   #       value: production
-  #     - key: UPSTASH_REDIS_URL
+  #     - key: UPSTASH_REDIS_REST_URL
   #       sync: false
-  #     - key: UPSTASH_REDIS_TOKEN
+  #     - key: UPSTASH_REDIS_REST_TOKEN
   #       sync: false
   #     - key: WORKER_SCRAPE_INTERVAL_MINUTES
   #       value: "5"

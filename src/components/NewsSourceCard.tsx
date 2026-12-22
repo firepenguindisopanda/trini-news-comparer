@@ -1,8 +1,30 @@
-import { useState, useEffect } from "react";
-import { NewsSourceReport } from "../types";
+import type { EvidencePoint, NewsSourceReport, TextBasis } from "../types";
 import { formatTimestamp } from "../utils";
-import { ExternalLink, CheckCircle, Flame, ShieldAlert, Award, Star, Info, Heart } from "lucide-react";
-import { motion, AnimatePresence } from "motion/react";
+import { ExternalLink, CheckCircle, Flame, ShieldAlert, Award, Heart } from "lucide-react";
+import { motion } from "motion/react";
+
+const BASIS_LABELS: Record<TextBasis, string> = {
+  article: "article read",
+  excerpt: "short excerpt read",
+  headline: "headline only",
+};
+
+function Evidence({ point, showSource }: { point: EvidencePoint; showSource?: boolean }) {
+  return (
+    <span>
+      {point.text}{" "}
+      <a
+        href={point.articleUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={point.articleTitle}
+        className="text-slate-500 underline hover:text-slate-900"
+      >
+        “{point.quote}”{showSource && ` (${point.sourceName})`}
+      </a>
+    </span>
+  );
+}
 
 interface Props {
   source: NewsSourceReport;
@@ -10,15 +32,6 @@ interface Props {
 }
 
 export default function NewsSourceCard({ source }: Props) {
-  const [showTooltip, setShowTooltip] = useState(false);
-  const [userVote, setUserVote] = useState<number | null>(null);
-  
-  // Track ratings in state with automatic synching to localStorage
-  const [ratingStats, setRatingStats] = useState({
-    average: 4.2,
-    totalVotes: 12
-  });
-
   const getBrandDetails = (name: string) => {
     const sn = name.toLowerCase();
     if (sn.includes("express")) {
@@ -29,8 +42,7 @@ export default function NewsSourceCard({ source }: Props) {
         logoColor: "text-red-700",
         brandLabel: "Trinidad Express",
         accentColor: "red",
-        homepage: "https://trinidadexpress.com/",
-        baselineRating: 4.1
+        homepage: "https://trinidadexpress.com/"
       };
     } else if (sn.includes("guardian")) {
       return {
@@ -40,8 +52,7 @@ export default function NewsSourceCard({ source }: Props) {
         logoColor: "text-emerald-800",
         brandLabel: "T&T Guardian",
         accentColor: "emerald",
-        homepage: "https://www.guardian.co.tt/",
-        baselineRating: 4.4
+        homepage: "https://www.guardian.co.tt/"
       };
     } else if (sn.includes("newsday")) {
       return {
@@ -51,8 +62,7 @@ export default function NewsSourceCard({ source }: Props) {
         logoColor: "text-amber-700",
         brandLabel: "T&T Newsday",
         accentColor: "amber",
-        homepage: "https://newsday.co.tt/",
-        baselineRating: 4.5
+        homepage: "https://newsday.co.tt/"
       };
     } else if (sn.includes("loop")) {
       return {
@@ -62,8 +72,7 @@ export default function NewsSourceCard({ source }: Props) {
         logoColor: "text-blue-600",
         brandLabel: "Loop News TT",
         accentColor: "blue",
-        homepage: "https://trinidad.loopnews.com/",
-        baselineRating: 4.3
+        homepage: "https://trinidad.loopnews.com/"
       };
     } else if (sn.includes("cnc3")) {
       return {
@@ -73,8 +82,7 @@ export default function NewsSourceCard({ source }: Props) {
         logoColor: "text-purple-800",
         brandLabel: "CNC3 News",
         accentColor: "purple",
-        homepage: "https://www.cnc3.co.tt/",
-        baselineRating: 4.2
+        homepage: "https://www.cnc3.co.tt/"
       };
     } else if (sn.includes("ttt")) {
       return {
@@ -84,8 +92,7 @@ export default function NewsSourceCard({ source }: Props) {
         logoColor: "text-teal-850",
         brandLabel: "TTT News",
         accentColor: "teal",
-        homepage: "https://ttt.live/",
-        baselineRating: 4.0
+        homepage: "https://ttt.live/"
       };
     } else {
       return {
@@ -102,61 +109,6 @@ export default function NewsSourceCard({ source }: Props) {
   };
 
   const brand = getBrandDetails(source.sourceName);
-
-  // Load rating statistics from localStorage
-  useEffect(() => {
-    const key = `consistency_rating_${brand.brandLabel.replace(/\s+/g, "_").toLowerCase()}`;
-    const saved = localStorage.getItem(key);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        setRatingStats({
-          average: Number(parsed.average.toFixed(1)),
-          totalVotes: parsed.totalVotes
-        });
-        if (parsed.userVote) {
-          setUserVote(parsed.userVote);
-        }
-      } catch (e) {
-        console.error("Failed to parse rating stats", e);
-      }
-    } else {
-      // Seed initial dummy ratings for realism
-      const seedVotes = Math.floor(Math.random() * 20) + 15;
-      setRatingStats({
-        average: brand.baselineRating,
-        totalVotes: seedVotes
-      });
-    }
-  }, [brand.brandLabel]);
-
-  // Handle rating click
-  const handleRate = (stars: number) => {
-    const key = `consistency_rating_${brand.brandLabel.replace(/\s+/g, "_").toLowerCase()}`;
-    const newTotalVotes = userVote ? ratingStats.totalVotes : ratingStats.totalVotes + 1;
-    
-    // Formula to calculate updated average
-    let newAverage = ratingStats.average;
-    if (userVote) {
-      // Modify existing vote
-      newAverage = ((ratingStats.average * ratingStats.totalVotes) - userVote + stars) / ratingStats.totalVotes;
-    } else {
-      newAverage = ((ratingStats.average * ratingStats.totalVotes) + stars) / newTotalVotes;
-    }
-
-    const payload = {
-      average: Number(newAverage.toFixed(1)),
-      totalVotes: newTotalVotes,
-      userVote: stars
-    };
-
-    localStorage.setItem(key, JSON.stringify(payload));
-    setRatingStats({
-      average: Number(newAverage.toFixed(1)),
-      totalVotes: newTotalVotes
-    });
-    setUserVote(stars);
-  };
 
   const getSlantBadge = (slant: string) => {
     const sl = slant.toLowerCase();
@@ -211,87 +163,31 @@ export default function NewsSourceCard({ source }: Props) {
 
         <div className="flex items-center justify-between mt-2.5">
           <div className="text-[11px] font-mono text-gray-400">
-            Published: {source.publishDate ? formatTimestamp(source.publishDate) : "Live / Recent"}
+            Published: {source.publishDate ? formatTimestamp(source.publishDate) : "date not given"}
           </div>
 
-          {/* Star Consistency Indicator & Interactive Rating */}
-          <div className="relative">
-            <button
-              onMouseEnter={() => setShowTooltip(true)}
-              onMouseLeave={() => setShowTooltip(false)}
-              onClick={() => setShowTooltip(!showTooltip)}
-              className="flex items-center space-x-1 bg-slate-50 border border-slate-200/80 px-2 py-1 rounded-md text-xs hover:bg-slate-100 transition-all cursor-help"
-            >
-              <div className="flex text-amber-500">
-                {[1, 2, 3, 4, 5].map((s) => (
-                  <Star 
-                    key={s} 
-                    className={`w-3 h-3 ${ratingStats.average >= s ? 'fill-amber-500' : 'text-slate-350'}`} 
-                  />
-                ))}
-              </div>
-              <span className="font-mono text-[10px] font-bold text-slate-600">
-                {ratingStats.average} ({ratingStats.totalVotes})
-              </span>
-              <Info className="w-3 h-3 text-slate-400" />
-            </button>
-
-            {/* Tooltip Content */}
-            <AnimatePresence>
-              {showTooltip && (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 5 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95 }}
-                  className="absolute right-0 bottom-full mb-2 w-64 bg-slate-900 text-white text-xs rounded-md p-3.5 shadow-xl z-20 border border-slate-800"
-                >
-                  <p className="font-bold border-b border-white/10 pb-1 mb-1.5 flex items-center justify-between">
-                    <span>Journalistic Consistency Rating</span>
-                    <span className="text-amber-400 font-mono">{ratingStats.average} / 5</span>
-                  </p>
-                  <p className="text-[11px] text-slate-300 leading-relaxed mb-3">
-                    Calculated from the source's historical fact alignment, editorial balance, and dynamic community feedback.
-                  </p>
-                  
-                  {/* Rating Selector */}
-                  <div className="bg-white/5 p-2 rounded-md text-center">
-                    <p className="text-[10px] text-slate-400 font-medium mb-1.5">
-                      {userVote ? "Your tracked rating" : "Rate this outlet's accuracy"}
-                    </p>
-                    <div className="flex justify-center space-x-1.5">
-                      {[1, 2, 3, 4, 5].map((num) => (
-                        <button
-                          key={num}
-                          onClick={() => handleRate(num)}
-                          className="hover:scale-125 active:scale-95 transition-transform"
-                          title={`Rate ${num} Stars`}
-                        >
-                          <Star 
-                            className={`w-5 h-5 ${
-                              (userVote && userVote >= num) || (!userVote && ratingStats.average >= num) 
-                                ? 'fill-yellow-450 text-yellow-450' 
-                                : 'text-slate-500 hover:text-yellow-450'
-                            }`} 
-                          />
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
         </div>
       </div>
 
       {/* Synopsis Section */}
       <div className={`p-4 flex-1 ${brand.bgLight}`}>
-        <p className="text-sm text-gray-700 leading-relaxed italic mb-4">
-          &ldquo;{source.synopsis}&rdquo;
+        <p className="text-sm text-gray-700 leading-relaxed mb-4">
+          {source.synopsis}
         </p>
 
+        <ul className="mb-4 space-y-1 text-xs text-gray-600">
+          {source.articlesRead.map((article) => (
+            <li key={article.link}>
+              <a href={article.link} target="_blank" rel="noopener noreferrer" className="underline hover:text-gray-900">
+                {article.title}
+              </a>{" "}
+              ({BASIS_LABELS[article.basis]})
+            </li>
+          ))}
+        </ul>
+
         {/* Highlight Comparison Lists */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-2">
+        {source.basis !== "headline" && <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-2">
           {/* Emphasized */}
           <div className="bg-white/80 p-3 rounded-md border border-gray-100">
             <h4 className="flex items-center text-xs font-bold text-slate-900 tracking-wider uppercase mb-2">
@@ -302,9 +198,12 @@ export default function NewsSourceCard({ source }: Props) {
               {source.detailsEmphasized.map((item, idx) => (
                 <li key={idx} className="flex items-start text-xs text-gray-600 leading-relaxed">
                   <span className="text-emerald-600 mr-1.5 select-none font-bold">✓</span>
-                  <span>{item}</span>
+                  <Evidence point={item} />
                 </li>
               ))}
+              {source.detailsEmphasized.length === 0 && (
+                <li className="text-xs text-gray-500 italic">Nothing with a confirmed quote</li>
+              )}
             </ul>
           </div>
 
@@ -312,22 +211,22 @@ export default function NewsSourceCard({ source }: Props) {
           <div className="bg-white/80 p-3 rounded-md border border-gray-100">
             <h4 className="flex items-center text-xs font-bold text-slate-900 tracking-wider uppercase mb-2">
               <span className="w-2 h-2 rounded-full bg-rose-500 mr-1.5" />
-              Omitted / Downplayed
+              Not mentioned in the articles read
             </h4>
             <ul className="space-y-1.5">
               {source.detailsOmittedOrDownplayed.length > 0 ? (
                 source.detailsOmittedOrDownplayed.map((item, idx) => (
                   <li key={idx} className="flex items-start text-xs text-gray-600 leading-relaxed">
                     <span className="text-rose-500 mr-1.5 select-none font-bold">⚠</span>
-                    <span>{item}</span>
+                    <Evidence point={item} showSource />
                   </li>
                 ))
               ) : (
-                <li className="text-xs text-gray-400 italic">No significant omission observed</li>
+                <li className="text-xs text-gray-400 italic">None found, or not enough text to tell</li>
               )}
             </ul>
           </div>
-        </div>
+        </div>}
       </div>
 
       {/* Support Direct Outbound Referral & Publicity Protection Panel */}

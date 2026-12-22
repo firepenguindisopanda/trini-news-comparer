@@ -9,6 +9,9 @@ import { cacheHealth } from "./server/services/cache.js";
 import { rateLimiter } from "./server/middleware/rateLimiter.js";
 import { runComparison } from "./server/services/comparisonRunner.js";
 import { AgentOrchestrator } from "./src/orchestrator/AgentOrchestrator.js";
+import { resolveModels } from "./src/orchestrator/models.js";
+import { createNimClassifier } from "./server/services/nimClassifier.js";
+import { balanceBySource } from "./server/services/headlineMatcher.js";
 import logger, { childLogger } from "./server/services/logger.js";
 import { getSession, setSession, setSessionStatus } from "./server/services/sessions.js";
 import { checkInput } from "./server/services/inputGuardrail.js";
@@ -29,41 +32,16 @@ if (!nvidiaApiKey) {
 }
 
 const orchestrator: AgentOrchestrator | undefined = nvidiaApiKey
-  ? new AgentOrchestrator({ nvidiaApiKey })
+  ? new AgentOrchestrator({ nvidiaApiKey, ...resolveModels(process.env) })
   : undefined;
 
-// Log circuit breaker + model config on startup
 if (orchestrator) {
-    log.info({
-      expander: "meta/llama-3.1-8b-instruct",
-      matcher: "meta/llama-3.1-8b-instruct",
-      analyst: "meta/llama-3.1-8b-instruct (parallel)",
-      synthesizer: "meta/llama-3.1-8b-instruct (-> 70b fallback on low confidence)",
-      verifier: "meta/llama-3.1-8b-instruct",
-    }, "NVIDIA orchestrator initialised");
+  log.info({ models: orchestrator.getModels() }, "NVIDIA orchestrator initialised");
 }
 
 // Input guardrail classifier (layer 3: NIM topic check)
-const inputClassifier: ((prompt: string) => Promise<string>) | undefined = nvidiaApiKey
-  ? async (prompt: string) => {
-      const response = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${nvidiaApiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "mistralai/mistral-7b-instruct-v0.3",
-          messages: [
-            { role: "user", content: prompt },
-          ],
-          temperature: 0.1,
-          max_tokens: 10,
-        }),
-      });
-      const json = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
-      return json.choices?.[0]?.message?.content ?? "no";
-    }
+const inputClassifier = nvidiaApiKey
+  ? createNimClassifier(nvidiaApiKey, resolveModels(process.env).guardrailModel)
   : undefined;
 
 // Regular Express middleware
@@ -109,7 +87,7 @@ app.get("/api/news/latest", rateLimiter({ max: 30, windowSec: 60, prefix: "rate:
 
     res.json({
       count: allArticles.length,
-      articles: allArticles.slice(0, 50),
+      articles: balanceBySource(allArticles, 60),
       cached: !force,
     });
   } catch (error: any) {

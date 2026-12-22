@@ -118,7 +118,8 @@ export class CircuitBreaker {
       this.totalTimeouts++;
     }
 
-    if (this.state === CircuitState.HALF_OPEN) {
+    const isProbe = this.state === CircuitState.HALF_OPEN;
+    if (isProbe) {
       if (this.halfOpenInFlight >= this.halfOpenMaxRequests) {
         this.totalFastFails++;
         throw new CircuitBreakerOpenError(
@@ -138,7 +139,9 @@ export class CircuitBreaker {
       this.onFailure();
       throw err;
     } finally {
-      if (this.state === CircuitState.HALF_OPEN) {
+      // The state may have changed while the probe ran, so release its slot
+      // based on how the call started, not on the current state.
+      if (isProbe) {
         this.halfOpenInFlight = Math.max(0, this.halfOpenInFlight - 1);
       }
     }

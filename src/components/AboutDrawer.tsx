@@ -86,12 +86,12 @@ export default function AboutDrawer({ open, onClose }: AboutDrawerProps) {
                     {
                       step: "1",
                       title: "Real-Time Scraping",
-                      desc: "We fetch the latest headlines from Trinidad Express, Trinidad Guardian, T&T Newsday, Loop News, and CNC3 via their public RSS feeds and DOM scraping.",
+                      desc: "We fetch the latest headlines from Trinidad Express, Trinidad Guardian, CNC3, TTT, Wired868, and the Newsday archive via their public RSS feeds and DOM scraping.",
                     },
                     {
                       step: "2",
                       title: "Multi-Agent AI Analysis",
-                      desc: "Five specialised NVIDIA NIMs LLM agents expand the topic, match relevant articles, analyse each source's tone and framing, cross-compare findings, and verify the synthesis.",
+                      desc: "Five specialised NVIDIA NIMs LLM agents expand the topic, match relevant headlines, analyse the articles we can read, compare them, and check the result. Every quote is checked against its article.",
                     },
                     {
                       step: "3",
@@ -206,18 +206,20 @@ export default function AboutDrawer({ open, onClose }: AboutDrawerProps) {
                 </h3>
                 <div className="bg-slate-50 rounded-lg p-4 space-y-2 text-xs text-slate-600 leading-relaxed">
                   <p>
-                    <strong>AI Provider:</strong> All analysis runs through NVIDIA NIMs (Llama-3.1-70B,
-                    Llama-3.1-8B, Nemotron-4-340B). No user search data is stored or used for model training.
+                    <strong>AI Provider:</strong> Analysis runs on AI models hosted by
+                    NVIDIA. Your search topic and the text of matching articles are sent to NVIDIA to produce it. When diagnostics are on, the same text and the AI's replies are also recorded in LangSmith.
                   </p>
                   <p>
                     <strong>Data Sources:</strong> Headlines are fetched via public RSS feeds and DOM
-                    scraping from Trinidad Express, Trinidad Guardian, T&T Newsday, Loop News, and CNC3.
-                    We do not bypass paywalls or access subscriber-only content.
+                    scraping from Trinidad Express, Trinidad Guardian, CNC3, TTT, Wired868, and the Newsday archive.
+                    We read full articles from the Guardian, CNC3 and TTT, follow each site's robots.txt, and
+                    show only short quotes with links. The Express marks its articles as premium, so we use
+                    only its headlines. We do not bypass paywalls or access subscriber-only content.
                   </p>
                   <p>
                     <strong>Privacy:</strong> This application does not use cookies, tracking scripts, or
-                    third-party analytics. Search history is stored only in your browser's localStorage
-                    and never sent to our server.
+                    third-party analytics. Your search history list stays in your
+                    browser. Each topic you search is sent to our server, which logs it and may cache the result.
                   </p>
                   <p>
                     <strong>Caching:</strong> Comparison results are cached in Redis for 24 hours to

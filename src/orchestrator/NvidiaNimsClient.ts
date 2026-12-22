@@ -16,6 +16,8 @@ import axios, { AxiosInstance } from "axios";
 import { checkRateLimit } from "../../server/services/cache.js";
 import { CircuitBreaker, CircuitBreakerOpenError } from "./CircuitBreaker.js";
 import { childLogger } from "../../server/services/logger.js";
+import { traceModelCall } from "../../server/services/tracing.js";
+import { chatCompletionsUrl, NO_THINKING } from "./nimApi.js";
 
 //
 // Types
@@ -28,7 +30,9 @@ export interface NvidiaNimRequest {
   temperature?: number;
   maxTokens?: number;
   requestId: string;
-  /** JSON Schema object. If provided, sent as nvext.guided_json for structured output. */
+  /** Agent making the call, used as the trace name. */
+  agent: string;
+  /** JSON Schema the reply must follow, sent as `response_format`. */
   responseSchema?: Record<string, unknown>;
 }
 
@@ -40,13 +44,8 @@ export interface NvidiaNimCost {
   costUsd: number;
 }
 
-// Per‑1K‑token pricing (USD) for common NIMs models
-const MODEL_COST: Record<string, { input: number; output: number }> = {
-  "meta/llama-3.1-70b-instruct":     { input: 0.0009, output: 0.0009 },
-  "meta/llama-3.1-8b-instruct":      { input: 0.0001, output: 0.0001 },
-  "nvidia/nemotron-4-340b-instruct": { input: 0.0035, output: 0.0035 },
-  "mistralai/mistral-7b-instruct-v0.3": { input: 0.0001, output: 0.0001 },
-};
+// USD per 1K tokens. Add a model here to estimate its cost; others count as 0.
+const MODEL_COST: Record<string, { input: number; output: number }> = {};
 
 //
 // Client
@@ -71,7 +70,7 @@ export class NvidiaNimsClient {
       circuitTimeout?: number;
     },
   ) {
-    this.endpoint = opts?.endpoint ?? "https://integrate.api.nvidia.com/v1/chat/completions";
+    this.endpoint = opts?.endpoint ?? chatCompletionsUrl();
 
     this.http = axios.create({
       // 70B models can take 60s+ for large payloads (e.g. 100 articles to match).
@@ -128,7 +127,7 @@ export class NvidiaNimsClient {
   }
 
   private trackCost(model: string, prompt: number, completion: number) {
-    const rates = MODEL_COST[model] ?? { input: 0.001, output: 0.001 };
+    const rates = MODEL_COST[model] ?? { input: 0, output: 0 };
     const costUsd = (prompt / 1000) * rates.input + (completion / 1000) * rates.output;
     this.costs.push({ model, promptTokens: prompt, completionTokens: completion, totalTokens: prompt + completion, costUsd });
   }
@@ -152,7 +151,7 @@ export class NvidiaNimsClient {
           return JSON.parse(objMatch[0]) as T;
         } catch { /* fall through */ }
       }
-      throw new Error(`Failed to parse JSON from response. First 200 chars: ${jsonStr.slice(0, 200)}`);
+      throw new SyntaxError(`Failed to parse JSON from response. First 200 chars: ${jsonStr.slice(0, 200)}`);
     }
   }
 
@@ -182,7 +181,7 @@ export class NvidiaNimsClient {
       try {
         await this.checkRateLimit(requestId);
 
-        const body: Record<string, unknown> = {
+        const body: { model: string } & Record<string, unknown> = {
           model,
           messages: [
             { role: "system", content: systemPrompt },
@@ -190,15 +189,21 @@ export class NvidiaNimsClient {
           ],
           temperature,
           max_tokens: maxTokens,
+          ...NO_THINKING,
         };
 
         if (req.responseSchema) {
-          body.nvext = { guided_json: req.responseSchema };
+          body.response_format = {
+            type: "json_schema",
+            json_schema: { name: "output", schema: req.responseSchema, strict: true },
+          };
         }
 
-        const response = await this.http.post(this.endpoint, body);
+        const data = await traceModelCall(req.agent, body, async (payload) =>
+          (await this.http.post(this.endpoint, payload)).data,
+        );
 
-        const choice = response.data.choices?.[0];
+        const choice = data.choices?.[0];
         if (!choice?.message?.content) {
           throw new Error("Empty response from model");
         }
@@ -207,7 +212,7 @@ export class NvidiaNimsClient {
           this.log.warn({ requestId }, "Response truncated (finish_reason=length)");
         }
 
-        const usage = response.data.usage;
+        const usage = data.usage;
         if (usage) {
           this.trackCost(model, usage.prompt_tokens, usage.completion_tokens);
         }

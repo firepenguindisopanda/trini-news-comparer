@@ -20,43 +20,26 @@ User -> Express API (202 Accepted)
          └─ Cache miss -> Background worker starts
                           │
                           ├─ AgentOrchestrator (NVIDIA NIMs, primary)
-                          │   ├─ 1. TopicExpander      (llama-3.1-8b, 30 articles max)
-                          │   ├─ 2. ArticleMatcher     (llama-3.1-8b)
-                          │   ├─ 3. SourceAnalyst      (llama-3.1-8b, parallel per source, resilient)
-                          │   ├─ 4. CrossSourceSynthesizer (llama-3.1-8b)
-                          │   └─ 5. Verifier           (llama-3.1-8b)
+                          │   ├─ 1. TopicExpander
+                          │   ├─ 2. ArticleMatcher    (all headlines, shared evenly by source)
+                          │   ├─    Read articles     (code: up to 3 per outlet)
+                          │   ├─ 3. SourceAnalyst (parallel per source)
+                          │   ├─ 4. CrossSourceSynthesizer
+                          │   ├─    Check quotes      (code: every outlet named must be quoted)
+                          │   └─ 5. Verifier          (each sentence; failures are removed)
                           │
-                          └─ Programmatic template fallback (no LLM call)
+                          └─ No AI available: list matching headlines, with no analysis
 ```
 
-### LLM Model Tuning for Performance
+### Where the evidence comes from
 
-The pipeline defaults to **8B-parameter models** for all five agents. This keeps total response time under ~40 seconds on the NVIDIA NIMs API. If you need higher-quality analysis and can tolerate longer wait times, you can switch individual agents back to larger models via environment variables:
+The app reads article text only where the outlet's rules allow it, and every quote links to its article. See [docs/SOURCES.md](docs/SOURCES.md) for what is read from each outlet and why.
 
-| Env Variable | Default | Larger Option | Trade-off |
-|---|---|---|---|
-| `NVIDIA_EXPANDER_MODEL` | `meta/llama-3.1-8b-instruct` | `meta/llama-3.1-70b-instruct` | 70B is slower (~60s) but may produce more nuanced topic expansion |
-| `NVIDIA_MATCHER_MODEL` | `meta/llama-3.1-8b-instruct` | `meta/llama-3.1-70b-instruct` | 70B with 100+ articles can cause 120s+ timeouts; 8B handles 30 articles in ~10s |
-| `NVIDIA_ANALYST_MODEL` | `meta/llama-3.1-8b-instruct` | `meta/llama-3.1-70b-instruct` | 8B runs parallel per source (~10s each); 70B may timeout on sources with many articles |
-| `NVIDIA_SYNTHESIZER_MODEL` | `meta/llama-3.1-8b-instruct` | `meta/llama-3.1-70b-instruct` | 8B produces concise (~200 token) analysis quickly; 70B generates deeper 3-5 paragraph comparisons |
-| `NVIDIA_VERIFIER_MODEL` | `meta/llama-3.1-8b-instruct` | `meta/llama-3.1-70b-instruct` | 8B gives adequate verification for most cases; 70B catches more subtle hallucination |
+### Choosing AI models
 
-**To restore the original 70B pipeline with 100 articles**, set:
-```env
-NVIDIA_MATCHER_MODEL=meta/llama-3.1-70b-instruct
-NVIDIA_SYNTHESIZER_MODEL=meta/llama-3.1-70b-instruct
-NVIDIA_VERIFIER_MODEL=meta/llama-3.1-70b-instruct
-NVIDIA_EXPANDER_MODEL=meta/llama-3.1-70b-instruct
-```
+Fast steps use `nvidia/nemotron-3.5-lightning-30b-a3b`, matching and the comparison use `nvidia/nemotron-3.5-super-vl-120b-a12b`, and checking uses `nvidia/nemotron-3-ultra-550b-a55b`. Set `NVIDIA_MODEL` to use one model for everything, or use a per-role variable from the [configuration reference](#configuration-reference).
 
-You must also increase the HTTP timeout in `src/orchestrator/NvidiaNimsClient.ts` (`timeout: 120_000` -> `300_000`) and raise `maxTokens` (line 175, `2048` -> `4096`). Expect 2–5 minute total response times.
-
-**To send more than 30 articles to the matcher**, edit the slice in `src/orchestrator/AgentOrchestrator.ts`:
-```ts
-// Line 196: change 30 to 100 or higher
-articles: articles.slice(0, 100)
-```
-Only do this with the 70B matcher model - the 8B model may produce degraded relevance scores with large batches.
+NVIDIA retires hosted models from time to time. Its list also includes some models your account may not be able to call. If the logs show HTTP 404 or 410, choose a current model from [build.nvidia.com](https://build.nvidia.com/models).
 
 ### Key Components
 
@@ -72,7 +55,7 @@ Only do this with the 70B matcher model - the 8B model may produce degraded rele
 
 - **Backend:** Express.js, TypeScript, esbuild
 - **Frontend:** React 19, Vite, Tailwind CSS, Framer Motion
-- **LLM:** NVIDIA NIMs API (`llama-3.1-70b`, `llama-3.1-8b`, `nemotron-4-340b`)
+- **LLM:** NVIDIA NIMs API, models set by environment variables
 - **Cache:** Upstash Redis (REST-based, no TCP needed)
 - **Real-Time:** Pusher Channels
 - **Deployment:** Render (Web Service + Background Worker)
@@ -113,8 +96,8 @@ Required variables:
 NVIDIA_NIM_API_KEY="nvapi-your-key-here"
 
 # Upstash Redis - caching and rate limiting
-UPSTASH_REDIS_URL="https://your-endpoint.upstash.io"
-UPSTASH_REDIS_TOKEN="your-token"
+UPSTASH_REDIS_REST_URL="https://your-endpoint.upstash.io"
+UPSTASH_REDIS_REST_TOKEN="your-token"
 
 # Pusher Channels - real-time progress events
 PUSHER_APP_ID="your-app-id"
@@ -184,8 +167,8 @@ This project includes a [`render.yaml`](render.yaml) blueprint for one-click dep
 4. Set the environment variables in the Render dashboard (or in `render.yaml`):
 
    - `NVIDIA_NIM_API_KEY`
-   - `UPSTASH_REDIS_URL`
-   - `UPSTASH_REDIS_TOKEN`
+   - `UPSTASH_REDIS_REST_URL`
+   - `UPSTASH_REDIS_REST_TOKEN`
    - `PUSHER_APP_ID`, `PUSHER_KEY`, `PUSHER_SECRET`, `PUSHER_CLUSTER`
    - `VITE_PUSHER_KEY`, `VITE_PUSHER_CLUSTER`
    - `APP_URL` (set to your Render domain, e.g. `https://your-app.onrender.com`)
@@ -220,14 +203,21 @@ services:
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `NVIDIA_NIM_API_KEY` | Yes | - | NVIDIA NIMs API key |
-| `NVIDIA_EXPANDER_MODEL` | No | `meta/llama-3.1-70b-instruct` | Topic expander model |
-| `NVIDIA_MATCHER_MODEL` | No | `meta/llama-3.1-70b-instruct` | Article matcher model |
-| `NVIDIA_ANALYST_MODEL` | No | `meta/llama-3.1-8b-instruct` | Per-source analyst (parallel) |
-| `NVIDIA_SYNTHESIZER_MODEL` | No | `meta/llama-3.1-70b-instruct` | Cross-source synthesizer |
-| `NVIDIA_FALLBACK_SYNTHESIZER_MODEL` | No | `nvidia/nemotron-4-340b-instruct` | Fallback for low-confidence syntheses |
-| `NVIDIA_VERIFIER_MODEL` | No | `meta/llama-3.1-70b-instruct` | Fact-check and verification |
-| `UPSTASH_REDIS_URL` | Yes | - | Upstash Redis REST endpoint |
-| `UPSTASH_REDIS_TOKEN` | Yes | - | Upstash Redis auth token |
+| `NVIDIA_BASE_URL` | No | `https://integrate.api.nvidia.com/v1` | NVIDIA API address |
+| `NVIDIA_MODEL` | No | - | One model for every role below |
+| `NVIDIA_EXPANDER_MODEL` | No | `nvidia/nemotron-3.5-lightning-30b-a3b` | Topic expander |
+| `NVIDIA_MATCHER_MODEL` | No | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Article matcher |
+| `NVIDIA_ANALYST_MODEL` | No | `nvidia/nemotron-3.5-lightning-30b-a3b` | Per-source analyst |
+| `NVIDIA_SYNTHESIZER_MODEL` | No | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Cross-source synthesizer |
+| `NVIDIA_VERIFIER_MODEL` | No | `nvidia/nemotron-3-ultra-550b-a55b` | Verifier |
+| `NVIDIA_GUARDRAIL_MODEL` | No | `nvidia/nemotron-3.5-lightning-30b-a3b` | Input and output safety checks |
+| `NVIDIA_FALLBACK_SYNTHESIZER_MODEL` | No | `nvidia/nemotron-3-ultra-550b-a55b` | Used when the first synthesis has low confidence |
+| `LANGSMITH_TRACING` | No | `false` | Set to `true` to trace AI calls. Sends topics, article text, prompts and replies to LangSmith |
+| `LANGSMITH_API_KEY` | No | - | LangSmith key |
+| `LANGSMITH_ENDPOINT` | No | `https://api.smith.langchain.com` | LangSmith API address |
+| `LANGSMITH_PROJECT` | No | `default` | LangSmith project that receives the traces |
+| `UPSTASH_REDIS_REST_URL` | Yes | - | Upstash Redis REST endpoint |
+| `UPSTASH_REDIS_REST_TOKEN` | Yes | - | Upstash Redis auth token |
 | `PUSHER_APP_ID` | Yes | - | Pusher Channels app ID |
 | `PUSHER_KEY` | Yes | - | Pusher Channels key (public) |
 | `PUSHER_SECRET` | Yes | - | Pusher Channels secret |

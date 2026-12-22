@@ -10,7 +10,7 @@
  *      topics so they are ready before users ask.
  *
  * Start command:  `node dist/worker.cjs`
- * Dev command:    `tsx worker.ts`
+ * Dev command:    `npm run dev:worker`
  */
 
 import dotenv from "dotenv";
@@ -23,6 +23,7 @@ import {
   TTL,
 } from "./server/services/cache.js";
 import { childLogger } from "./server/services/logger.js";
+import { redisCredentials } from "./server/services/redisConfig.js";
 
 const log = childLogger({ module: "background-worker" });
 
@@ -118,7 +119,7 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 async function main(): Promise<void> {
   log.info({
     scrapeIntervalMs: SCRAPE_INTERVAL_MS,
-    redisConfigured: Boolean(process.env.UPSTASH_REDIS_URL && process.env.UPSTASH_REDIS_TOKEN),
+    redisConfigured: redisCredentials() !== null,
   }, "Worker starting");
 
   // Run once immediately on startup so the cache is seeded ASAP
