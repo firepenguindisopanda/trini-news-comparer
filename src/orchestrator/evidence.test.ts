@@ -51,6 +51,7 @@ it.each([
   "CNC3 News and TTT News report only the leave directive.",
   "TTT doesn\u2019t mention Hinds.",
   "The Express makes no mention of the visa.",
+  "TV6 did not mention the visa.",
   "The Guardian's coverage omits the leave.",
   "The denial was not mentioned by CNC3.",
   "The outlet failed to name the source.",

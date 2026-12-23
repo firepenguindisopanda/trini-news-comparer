@@ -13,6 +13,7 @@ const SOURCES = [
   { name: "Trinidad Guardian", use: "Full articles", note: "Owned by Guardian Media, like CNC3" },
   { name: "CNC3 News", use: "Full articles", note: "From its own news feed" },
   { name: "TTT News", use: "Full articles", note: "State-owned broadcaster" },
+  { name: "TV6 News", use: "Headlines only", note: "Video reports. Shares an owner with the Express" },
   { name: "Wired868", use: "What its feed includes", note: "Independent" },
   { name: "Newsday", use: "Headlines only", note: "Closed in January 2026, and its site may not load" },
 ];

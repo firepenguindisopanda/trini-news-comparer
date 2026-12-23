@@ -108,6 +108,7 @@ const OUTLET_NAMES: Record<string, RegExp> = {
   "Trinidad Guardian": /\bGuardian\b/,
   "CNC3 News": /\bCNC3\b/,
   "TTT News": /\bTTT\b/,
+  "TV6 News": /\bTV6\b/,
   "Wired868": /\bWired868\b/,
   "Newsday": /\bNewsday\b/,
 };
@@ -116,7 +117,7 @@ export const namesOutlet = (text: string): boolean => Object.values(OUTLET_NAMES
 /** Wording that speaks for a group of outlets without naming them. */
 const GROUP = /\b(?:all|both|every|each|other|two|three|four|five|six|the|most|several)\s+(?:of the\s+)?(?:\w+\s+)?(?:outlets?|newsrooms?|sources|publications)\b/i;
 
-const OUTLET = String.raw`(?:Express|Guardian|CNC3|TTT|Wired868|Newsday|outlet|newspaper|broadcaster)(?: News)?(?:['\u2019]s)?(?: (?:articles?|reports?|coverage|story))?`;
+const OUTLET = String.raw`(?:Express|Guardian|CNC3|TTT|TV6|Wired868|Newsday|outlet|newspaper|broadcaster)(?: News)?(?:['\u2019]s)?(?: (?:articles?|reports?|coverage|story))?`;
 /**
  * Says an outlet left something out. We only read a few of its articles, so we
  * can't know that. Must be about the outlet: "the Guardian reports police did

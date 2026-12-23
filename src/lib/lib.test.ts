@@ -73,7 +73,7 @@ describe("headline filters", () => {
 
 it("names outlets that gave nothing, but not the one that closed", () => {
   expect(outletsNotLoaded([article("a", "Trinidad Express"), article("b", "TTT News")])).toEqual([
-    "Trinidad Guardian", "CNC3 News", "Wired868",
+    "Trinidad Guardian", "CNC3 News", "TV6 News", "Wired868",
   ]);
 });
 

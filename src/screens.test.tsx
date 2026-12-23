@@ -25,7 +25,7 @@ const headlines: Headlines = {
     { topic: "Bridge shut", headlines: [headline("Bridge shut", "CNC3 News"), headline("Closed bridge", "TTT News")], more: 0 },
   ],
   checkedAt: "2026-12-22T20:00:00Z",
-  outlets: { expected: 5, notLoaded: ["Wired868"] },
+  outlets: { expected: 6, notLoaded: ["Wired868"] },
 };
 
 const point = { text: "The pump failed", quote: "the pump failed on Monday", sourceName: "TTT News", articleUrl: pump.link, articleTitle: pump.title };

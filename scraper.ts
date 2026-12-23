@@ -72,9 +72,20 @@ interface FeedItem {
   excerpt: string;
 }
 
-export async function fetchRssFeed(url: string): Promise<FeedItem[]> {
+/** Get a page, waiting this long before each further try if the site says "too many requests". */
+async function getPatiently(url: string, [wait, ...laterWaits]: number[]) {
   try {
-    const response = await axiosInstance.get(url);
+    return await axiosInstance.get(url);
+  } catch (err) {
+    if (wait === undefined || (err as { response?: { status?: number } }).response?.status !== 429) throw err;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    return getPatiently(url, laterWaits);
+  }
+}
+
+export async function fetchRssFeed(url: string, waitsMs: number[] = []): Promise<FeedItem[]> {
+  try {
+    const response = await getPatiently(url, waitsMs);
     const feed = await parser.parseString(response.data);
     return (feed.items || []).map((item) => ({
       title: item.title?.trim() || "No Title",
@@ -103,8 +114,25 @@ async function fetchFeedArticles(url: string, source: string): Promise<ScrapedAr
   return items.map(({ title, link, pubDate }) => ({ title: cleanText(title), link, pubDate, source }));
 }
 
-// 1. Trinidad Express Scraper
+/**
+ * Headlines alone, for outlets whose text we don't use. Neither the Express nor
+ * TV6 puts whole articles in its feed, and the summaries it does include are left there.
+ */
+async function fetchFeedHeadlines(url: string, source: string, waitsMs?: number[]): Promise<ScrapedArticle[]> {
+  const items = await fetchRssFeed(url, waitsMs);
+  return items.map(({ title, link, pubDate }) => ({ title: cleanText(title), link, pubDate, source }));
+}
+
+const newestFrom = (site: string, section = "") =>
+  `${site}/search/?f=rss&t=article${section && `&c=${section}`}&l=25&s=start_time&sd=desc`;
+
+// 1. Trinidad Express Feed (RSS), or its page when the feed is refused
 export async function fetchExpress(): Promise<ScrapedArticle[]> {
+  const articles = await fetchFeedHeadlines(newestFrom("https://trinidadexpress.com", "news/local"), "Trinidad Express");
+  return articles.length > 0 ? articles : fetchExpressPage();
+}
+
+async function fetchExpressPage(): Promise<ScrapedArticle[]> {
   try {
     const url = "https://trinidadexpress.com/news/local/";
     const response = await axiosInstance.get(url);
@@ -143,6 +171,18 @@ export async function fetchExpress(): Promise<ScrapedArticle[]> {
     log.warn({ err: err.message, source: "Trinidad Express" }, "Failed to scrape source");
     return [];
   }
+}
+
+/** TV6's feed often answers 429, then works within 10 seconds. Must fit in SOURCE_TIMEOUT_MS. */
+const TV6_WAITS_MS = [3_000, 6_000];
+
+/** TV6's daily forecast and whole-programme videos, such as "WEATHER 22ND DEC 2026". */
+const TV6_PROGRAMME = /^(?:weather \d|morning edition\b)/i;
+
+// TV6 News Feed (RSS)
+export async function fetchTV6(): Promise<ScrapedArticle[]> {
+  const articles = await fetchFeedHeadlines(newestFrom("https://www.tv6tnt.com"), "TV6 News", TV6_WAITS_MS);
+  return articles.filter(({ title }) => !TV6_PROGRAMME.test(title));
 }
 
 // 2. Trinidad Guardian Scraper
@@ -269,11 +309,12 @@ export async function fetchWired868(): Promise<ScrapedArticle[]> {
 
 // Aggregates all news from all sources in parallel, and keeps the headlines for later comparisons
 export async function fetchAllNews(): Promise<ScrapedArticle[]> {
-  const [express, guardian, cnc3, ttt, wired868, newsday] = await Promise.all([
+  const [express, guardian, cnc3, ttt, tv6, wired868, newsday] = await Promise.all([
     withSourceTimeout("Trinidad Express", fetchExpress()),
     withSourceTimeout("Trinidad Guardian", fetchGuardian()),
     withSourceTimeout("CNC3 News", fetchCNC3()),
     withSourceTimeout("TTT News", fetchTTT()),
+    withSourceTimeout("TV6 News", fetchTV6()),
     withSourceTimeout("Wired868", fetchWired868()),
     withSourceTimeout("Newsday", fetchNewsday())
   ]);
@@ -283,6 +324,7 @@ export async function fetchAllNews(): Promise<ScrapedArticle[]> {
     ...guardian,
     ...cnc3,
     ...ttt,
+    ...tv6,
     ...wired868,
     ...newsday
   ];

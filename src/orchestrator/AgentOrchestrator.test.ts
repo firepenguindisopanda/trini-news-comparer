@@ -99,7 +99,7 @@ describe("AgentOrchestrator", () => {
     expect(result.sourcesFound.map((s) => [s.headline, s.articleUrl])).toEqual(articles.map((a) => [a.title, a.link]));
     expect(result.verificationStatus).toBe("verified");
     expect(complete).toBe(true);
-    expect(result.outletsNotLoaded).toEqual(["CNC3 News", "TTT News", "Wired868"]);
+    expect(result.outletsNotLoaded).toEqual(["CNC3 News", "TTT News", "TV6 News", "Wired868"]);
   });
 
   it("drops matched articles that were never scraped", async () => {

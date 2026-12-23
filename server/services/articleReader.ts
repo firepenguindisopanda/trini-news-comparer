@@ -20,12 +20,13 @@ type Policy =
   | { mode: "feed" }
   | { mode: "headline" };
 
-/** How each outlet's text may be used. Reviewed 2026-12-22; see docs/SOURCES.md. */
+/** How each outlet's text may be used. Reviewed 2026-12-23; see docs/SOURCES.md. */
 const POLICIES: Record<string, Policy> = {
   "Trinidad Express": { mode: "headline" },
   "Trinidad Guardian": { mode: "page", host: "guardian.co.tt", paragraphs: ".bodytext" },
   "CNC3 News": { mode: "feed" },
   "TTT News": { mode: "page", host: "ttt.live", paragraphs: ".entry-content p" },
+  "TV6 News": { mode: "headline" },
   "Wired868": { mode: "feed" },
   "Newsday": { mode: "headline" },
 };

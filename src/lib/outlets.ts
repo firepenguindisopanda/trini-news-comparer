@@ -12,6 +12,7 @@ export const OUTLETS: Outlet[] = [
   { name: "Trinidad Guardian", shortName: "Guardian", code: "GU" },
   { name: "CNC3 News", shortName: "CNC3", code: "C3" },
   { name: "TTT News", shortName: "TTT", code: "TT" },
+  { name: "TV6 News", shortName: "TV6", code: "T6" },
   { name: "Wired868", shortName: "Wired868", code: "W8" },
   { name: "Newsday", shortName: "Newsday", code: "ND", closed: true },
 ];

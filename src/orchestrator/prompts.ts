@@ -40,14 +40,18 @@ const MEDIA_CONTEXT = `Trinidad & Tobago Media Landscape Reference:
    - Ownership: Government of Trinidad and Tobago.
    - Framing: Positive spin on government initiatives, avoids opposition-centered narratives.
 
-5. Wired868 (wired868.com)
+5. TV6 News (tv6tnt.com)
+   - Stance: Broadcast-oriented. Short video reports from its nightly news.
+   - Ownership: One Caribbean Media (same parent as the Trinidad Express).
+
+6. Wired868 (wired868.com)
    - Stance: Investigative / Independent. Long-form journalism, deep-dive analysis.
    - Framing: Narrative journalism, strong editorial voice, slower publication cadence. Covers underreported stories.
 
-6. Newsday (newsday.co.tt) - HISTORICAL ONLY. Ceased publication January 2026. Treat as archive source.`;
+7. Newsday (newsday.co.tt) - HISTORICAL ONLY. Ceased publication January 2026. Treat as archive source.`;
 
 /** Facts only: telling the AI an outlet's reputation would decide the analysis in advance. */
-const OUTLETS = `Outlets: Trinidad Express (One Caribbean Media), Trinidad Guardian and CNC3 News (both Guardian Media Limited), TTT News (state-owned), Wired868 (independent), Newsday (closed January 2026).`;
+const OUTLETS = `Outlets: Trinidad Express and TV6 News (both One Caribbean Media), Trinidad Guardian and CNC3 News (both Guardian Media Limited), TTT News (state-owned), Wired868 (independent), Newsday (closed January 2026).`;
 
 const EVIDENCE_CONTEXT = OUTLETS + `
 
