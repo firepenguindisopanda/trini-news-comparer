@@ -32,6 +32,16 @@ it("doesn't group stories that only share a subject or a common phrase", () => {
   ])).toEqual([]);
 });
 
+it("needs more in common than the kind of event", () => {
+  const griffith = guardian("Gary Griffith loses appeal over FIUTT\u2019s access to bank records");
+  expect(groupStories([
+    griffith, express("Teacher loses appeal over $1m award"),
+    ttt("Man Charged With Murder"), cnc3("Two charged in Arima murder"),
+    ...FILLER,
+  ])).toEqual([]);
+  expect(groupStories([griffith, ttt("Griffith Loses Appeal In FIU Case"), ...FILLER])).toHaveLength(1);
+});
+
 it("counts an article two outlets ran as one report, even with a subheading stuck to it", () => {
   const title = "Ex-UNC senator leads Dec 29 protest against T&TEC surcharge";
   const copies = [guardian(title), cnc3(`${title}‘Let your placard do the talking’`), guardian("Flow donates school bags to Tobago pupils"), cnc3("Flow donates school bags to Tobago pupils.")];

@@ -33,6 +33,17 @@ function stem(word: string): string {
   return (cut.length >= 3 ? cut : word).replace(/c$/, "k");
 }
 
+/**
+ * Things that happen in many stories. They support a match but can't make one:
+ * "loses appeal" doesn't say whose.
+ */
+const EVENTS = new Set(
+  ("loses lost wins won appeal appeals court judge trial case lawsuit sues jail jailed prison sentenced sentences guilty bail " +
+    "charged charges accused arrested arrests held detained murder murdered killed kills dead death dies died shot shooting stabbed " +
+    "robbed robbery crash accident fire injured missing found search probe investigation " +
+    "protest protests strike launches launched opens opened signs meeting report reports warns warning claims denies").split(" ").map(stem),
+);
+
 export function storyWords(title: string): Set<string> {
   // "US" is a country. "us" is not.
   const text = title.replace(/\bUS\b/g, "usa").toLowerCase()
@@ -90,7 +101,7 @@ export function groupStories(articles: ScrapedArticle[]): Story[] {
 
   const likeness = (a: Entry, b: Entry): number => {
     const common = shared(a, b);
-    if (common.length < MIN_SHARED_WORDS) return 0;
+    if (common.length < MIN_SHARED_WORDS || common.every((w) => EVENTS.has(w))) return 0;
     return weight(common) / Math.min(weights.get(a)!, weights.get(b)!);
   };
 
