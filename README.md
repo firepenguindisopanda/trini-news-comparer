@@ -10,6 +10,26 @@ This tool is not a replacement for reading articles. It is a lens to help you se
 
 ---
 
+## See it work
+
+![A search for "T&TEC surcharge" runs, then shows which outlets reported each fact. Choosing a box shows the quote behind it.](docs/images/demo.gif)
+
+A live comparison from 23 December 2026. The wait, about 45 seconds, is sped up.
+
+**How they differ.** Each statement opens to the quotes behind it.
+
+![A list of differences between outlets, with one opened to show a highlighted quote from Wired868 and one from CNC3](docs/images/differ.png)
+
+**Headlines.** Search the latest stories, filter them by outlet, and compare any of them.
+
+![The headlines page filtered to five stories about the surcharge](docs/images/headlines.png)
+
+**On a phone.** Each fact opens to every outlet's answer.
+
+<img src="docs/images/mobile.png" width="300" alt="The phone layout, with one fact open to show quotes from the Guardian and CNC3">
+
+---
+
 ## Architecture
 
 ```
