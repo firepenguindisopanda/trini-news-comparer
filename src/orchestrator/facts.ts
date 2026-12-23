@@ -9,7 +9,7 @@
 import type { ReadArticle } from "../../server/services/articleReader.js";
 import { matchHeadlines } from "../../server/services/headlineMatcher.js";
 import type { EvidencePoint, Fact, FactCell, ScrapedArticle, SharedArticle } from "../types.js";
-import { checkFindings, namesOutlet, type Passage } from "./evidence.js";
+import { checkFindings, labelTitles, namesOutlet, type Passage } from "./evidence.js";
 
 export const MAX_FACTS = 8;
 
@@ -17,6 +17,7 @@ export const MAX_FACTS = 8;
 export interface FoundFact {
   text: string;
   evidence: EvidencePoint[];
+  aiWording?: string[];
 }
 
 /** One outlet's answer about one fact, as returned by the AI. */
@@ -39,7 +40,7 @@ export function checkFacts(raw: unknown, passages: Passage[]): FoundFact[] {
     const evidence = checkFindings(fact.citations.map((c) => ({ ...c, text })), passages);
     if (evidence.length === 0) return [];
     seen.add(text);
-    return [{ text, evidence }];
+    return [{ text, evidence, ...labelTitles(text, passages) }];
   }).slice(0, MAX_FACTS);
 }
 

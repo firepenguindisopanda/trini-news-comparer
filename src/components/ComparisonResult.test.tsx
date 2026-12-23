@@ -96,6 +96,18 @@ describe("ComparisonResult", () => {
     });
     expect(html.match(/second check/g)).toHaveLength(1);
   });
+  it("labels only the wording the articles don't back up", () => {
+    expect(render()).not.toContain("AI wording");
+    const [claim] = base.synthesis.claims;
+    const labelled = (aiWording: string[]) => render({
+      synthesis: { ...base.synthesis, claims: [{ ...claim, text: "TTT quotes Senator Walker on it", aiWording }] },
+    });
+    const html = labelled(["Senator Walker"]);
+    expect(html).toMatch(/TTT quotes <span><span class="underline[^>]*>Senator Walker<\/span>/);
+    expect(html).toContain("We couldn&#x27;t find support for them");
+    // Never lose the label because the wording was changed on the way.
+    expect(labelled(["Something else"])).toMatch(/underline[^>]*>TTT quotes Senator Walker on it</);
+  });
   it("names outlets whose coverage couldn't be looked for", () => {
     expect(render({ outletsNotLoaded: ["CNC3 News", "Wired868"] })).toContain("CNC3 News and Wired868 couldn&#x27;t be reached");
     expect(render()).not.toContain("be reached");

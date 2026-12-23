@@ -218,16 +218,17 @@ describe("AgentOrchestrator", () => {
     expect(complete).toBe(false);
   });
 
-  it("removes sentences, claims and takeaways the verifier rejects", async () => {
+  it("labels sentences and claims the verifier rejects, and drops a rejected takeaway", async () => {
     const taps: [string, string] = ["E2", "complained about dry taps"];
     reply({
       analyst: { synopsis: "True thing. False thing. Mr. Hinds spoke.", toneAngle: "t" },
-      synthesize: { claims: [claim("Express: good", taps), claim("Express: bad", taps)], takeaway: claim("Express: wrong", taps) },
+      synthesize: { claims: [claim("Express: bad", taps), claim("Express: good", taps)], takeaway: claim("Express: wrong", taps) },
       verify: approveExcept("Express: bad", "False thing.", "Express: wrong"),
     });
     const { result } = await make().compareNews("water", articles, "s");
-    expect(result.synthesis).toMatchObject({ overallAnalysis: "Express: good", keyTakeaway: "" });
-    expect(result.sourcesFound[0].synopsis).toBe("True thing. Mr. Hinds spoke.");
+    expect(result.synthesis.keyTakeaway).toBe("");
+    expect(result.synthesis.claims.map((c) => [c.text, c.aiWording])).toEqual([["Express: good", undefined], ["Express: bad", ["Express: bad"]]]);
+    expect(result.sourcesFound[0]).toMatchObject({ synopsis: "True thing. False thing. Mr. Hinds spoke.", synopsisAiWording: ["False thing."] });
     expect(result.verificationStatus).toBe("verified");
   });
 

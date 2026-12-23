@@ -208,7 +208,7 @@ interface ComparisonPointer {
 
 function comparisonKey(topicHash: string): string {
   // Bump the version when the result shape or its checks change.
-  return `compare:id:v7:${topicHash}`;
+  return `compare:id:v8:${topicHash}`;
 }
 
 export const normaliseTopic = (topic: string): string => topic.toLowerCase().replace(/\s+/g, " ").trim();

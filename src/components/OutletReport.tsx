@@ -1,7 +1,7 @@
 import { formatDate } from "../lib/format";
 import type { NewsSourceReport, TextBasis } from "../types";
 import ArticleLink from "./ArticleLink";
-import { EvidenceList, Unchecked } from "./Evidence";
+import { AiText, EvidenceList, Unchecked } from "./Evidence";
 import { OutletName } from "./OutletMark";
 
 const BASIS: Record<TextBasis, string> = {
@@ -36,7 +36,7 @@ export default function OutletReport({ report }: { report: NewsSourceReport }) {
         <p className="max-w-[68ch]">
           {report.basis === "headline"
             ? "We can't read this outlet's articles, so only its headlines are listed."
-            : report.synopsis}
+            : <AiText text={report.synopsis} aiWording={report.synopsisAiWording} />}
           {report.synopsisUnchecked && <Unchecked />}
         </p>
         {sections.map(
@@ -44,7 +44,7 @@ export default function OutletReport({ report }: { report: NewsSourceReport }) {
             points.length > 0 && (
               <div key={title} className="mt-5">
                 <h4 className="mb-2 font-bold">{title}</h4>
-                <EvidenceList items={points.map((point) => ({ text: point.text, evidence: [point], unchecked: point.unchecked }))} />
+                <EvidenceList items={points.map((point) => ({ text: point.text, evidence: [point], aiWording: point.aiWording, unchecked: point.unchecked }))} />
               </div>
             ),
         )}

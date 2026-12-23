@@ -36,7 +36,7 @@ import {
   VERIFIER_SCHEMA,
 } from "./prompts.js";
 import type { ComparisonClaim, ComparisonProgress, EvidencePoint, Fact, ScrapedArticle, SharedArticle, NewsSourceReport, NewsComparisonResult, NewsSynthesis } from "../types.js";
-import { buildPassages, checkClaims, checkFindings, claimsAbsence, filterSentences, forPrompt, splitSentences, type Passage, type RawClaim, type RawFinding } from "./evidence.js";
+import { buildPassages, checkClaims, checkFindings, claimsAbsence, filterSentences, forPrompt, labelTitles, splitSentences, type Passage, type RawClaim, type RawFinding } from "./evidence.js";
 import { checkFacts, decideCells, findSharedArticles, rankFacts, readVerdict, type RawFactCheck, type Verdict } from "./facts.js";
 import { isOneText } from "../lib/facts.js";
 import { outletsNotLoaded } from "../lib/outlets.js";
@@ -337,11 +337,15 @@ export class AgentOrchestrator {
       });
       if (!data.synopsis) throw new Error("No synopsis returned");
 
+      const synopsis = filterSentences(data.synopsis, (sentence) => !claimsAbsence(sentence)) || REMOVED_SYNOPSIS;
+
       return {
         ...base,
-        synopsis: filterSentences(data.synopsis, (sentence) => !claimsAbsence(sentence)) || REMOVED_SYNOPSIS,
+        synopsis,
+        synopsisAiWording: labelTitles(synopsis, passages).aiWording,
         toneAngle: data.toneAngle || "Not assessed",
-        detailsEmphasized: checkFindings(data.emphasized, own),
+        detailsEmphasized: checkFindings(data.emphasized, own)
+          .map((point) => ({ ...point, ...labelTitles(point.text, passages) })),
       };
     } catch (err) {
       log.warn({ err: (err as Error).message, sourceName }, "SourceAnalyst failed");
@@ -382,6 +386,7 @@ export class AgentOrchestrator {
       ));
       const facts = found.map((fact, i): Fact => ({
         text: fact.text,
+        ...(fact.aiWording && { aiWording: fact.aiWording }),
         cells: decideCells(fact, new Map([...byOutlet].map(([outlet, verdicts]) => [outlet, verdicts[i]])), read, headlines),
       }));
       const ranked = rankFacts(facts, shared);
@@ -484,7 +489,7 @@ export class AgentOrchestrator {
   // Agent 5 - Verifier
   //
 
-  /** Judges every sentence and finding, and removes those the evidence doesn't support. */
+  /** Judges every sentence and finding, and labels those the evidence doesn't support. */
   private async verify(
     draft: Draft,
     reports: NewsSourceReport[],
@@ -500,13 +505,13 @@ export class AgentOrchestrator {
       if (!items.has(key)) items.set(key, { id: `V${items.size + 1}`, ...item });
     };
     const addText = (text: string, about: string) => {
-      for (const sentence of text.split(/\n+/).flatMap(splitSentences)) add(sentence, { type: "sentence", about, text: sentence });
+      for (const sentence of text.split(/\n+/).flatMap(splitSentences)) add(sentence, { type: "sentence", about, text: sentence, alreadyLabelled: labelTitles(sentence, passages).aiWording });
     };
     const addPoints = (points: EvidencePoint[], type: string, outlet?: string) => {
-      for (const p of points) add(p, { type, outlet: outlet ?? p.sourceName, text: p.text, quote: p.quote, quoteFrom: p.sourceName });
+      for (const p of points) add(p, { type, outlet: outlet ?? p.sourceName, text: p.text, alreadyLabelled: p.aiWording, quote: p.quote, quoteFrom: p.sourceName });
     };
     for (const claim of draft.takeaway ? [...draft.claims, draft.takeaway] : draft.claims) {
-      add(claim, { type: "claim", text: claim.text, quotes: claim.evidence.map((e) => ({ outlet: e.sourceName, quote: e.quote })) });
+      add(claim, { type: "claim", text: claim.text, alreadyLabelled: claim.aiWording, quotes: claim.evidence.map((e) => ({ outlet: e.sourceName, quote: e.quote })) });
     }
     const described = reports.filter((r) => r.basis !== "headline");
     for (const report of described) {
@@ -529,15 +534,23 @@ export class AgentOrchestrator {
       const isUnchecked = (key: Key) => items.has(key) && !verdicts.has(String(items.get(key)!.id));
       const unchecked = [...items.keys()].filter(isUnchecked).length;
       if (unchecked === items.size) throw new Error("No verdicts returned");
-      const removed = [...items.values()].filter((item) => verdicts.get(String(item.id))?.supported === false);
-      const keep = (key: Key) => verdicts.get(String(items.get(key)?.id))?.supported !== false;
+      const rejected = [...items.values()].filter((item) => verdicts.get(String(item.id))?.supported === false);
+      const passed = (key: Key) => verdicts.get(String(items.get(key)?.id))?.supported !== false;
 
       const hadClaims = draft.claims.length > 0;
-      draft.claims = draft.claims.filter(keep);
-      if (draft.takeaway && !keep(draft.takeaway)) draft.takeaway = undefined;
+      const supported = draft.claims.filter(passed);
+      // Readers see what failed, labelled as the AI's own wording, after what passed.
+      for (const claim of draft.claims) if (!passed(claim)) claim.aiWording = [claim.text];
+      draft.claims = [...supported, ...draft.claims.filter((claim) => !passed(claim))];
+      // The takeaway is the headline finding, so it has to pass.
+      if (draft.takeaway && !passed(draft.takeaway)) draft.takeaway = undefined;
       for (const report of described) {
-        report.synopsis = filterSentences(report.synopsis, keep) || REMOVED_SYNOPSIS;
-        report.detailsEmphasized = report.detailsEmphasized.filter(keep);
+        const failed = report.synopsis.split(/\n+/).flatMap(splitSentences).filter((sentence) => !passed(sentence));
+        if (failed.length > 0) {
+          const titles = (report.synopsisAiWording ?? []).filter((title) => !failed.some((sentence) => sentence.includes(title)));
+          report.synopsisAiWording = [...failed, ...titles];
+        }
+        for (const point of report.detailsEmphasized) if (!passed(point)) point.aiWording = [point.text];
       }
 
       // Say so beside each one, not across the whole page.
@@ -547,13 +560,13 @@ export class AgentOrchestrator {
         if (report.synopsis.split(/\n+/).flatMap(splitSentences).some(isUnchecked)) report.synopsisUnchecked = true;
         for (const point of report.detailsEmphasized) if (isUnchecked(point)) point.unchecked = true;
       }
-      const verified = unchecked === 0 && !(hadClaims && draft.claims.length === 0);
+      const verified = unchecked === 0 && !(hadClaims && supported.length === 0);
       log.info({
         items: items.size, unchecked,
-        removed: removed.map((item) => ({ type: item.type, text: item.text, reason: verdicts.get(String(item.id))?.reason })),
+        rejected: rejected.map((item) => ({ type: item.type, text: item.text, reason: verdicts.get(String(item.id))?.reason })),
       }, "Verification complete");
       await this.pub(sessionId, "verifier", "completed",
-        `Checked ${items.size - unchecked} statements and removed ${removed.length}`, 95, { verified });
+        `Checked ${items.size - unchecked} statements and labelled ${rejected.length}`, 95, { verified });
       return { verified, failed: false };
     } catch (err) {
       log.warn({ err: (err as Error).message }, "Verifier failed");
@@ -652,6 +665,7 @@ export class AgentOrchestrator {
       synthesis = {
         claims: draft.claims,
         keyTakeaway: draft.takeaway?.text ?? "",
+        ...(draft.takeaway?.aiWording && { takeawayAiWording: draft.takeaway.aiWording }),
         overallAnalysis: draft.claims.map((claim) => claim.text).join(" ")
           || "No comparison is shown, because none of the AI's statements passed their checks.",
       };

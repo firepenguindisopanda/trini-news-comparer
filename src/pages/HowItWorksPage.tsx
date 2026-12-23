@@ -4,7 +4,7 @@ const STEPS = [
   { title: "Find", text: "We search the headlines we collected from each outlet over the last two days." },
   { title: "Read", text: "We read up to three articles per outlet, only where its rules allow." },
   { title: "Compare", text: "AI describes what was reported and must quote each outlet it names." },
-  { title: "Check", text: "Code confirms each quote is real. A second AI looks for claims the articles don't support." },
+  { title: "Check", text: "Code confirms each quote is real. A second AI looks for claims the articles don't support, and we label those “AI wording”." },
 ];
 
 // Keep in step with docs/SOURCES.md.
@@ -19,6 +19,7 @@ const SOURCES = [
 ];
 
 const LIMITS = [
+  "“AI wording” marks a statement or job title we couldn't find support for in the articles we read. The checks can miss things, so wording without the label can still be wrong.",
   "“Not in the articles we read” never means an outlet ignored something. It may have covered it elsewhere. We say it only when we read its articles in full, they came out late enough, and a separate check found nothing.",
   "A quote can be real and still be a loose fit for the statement above it.",
   "Descriptions of a single outlet's coverage don't get the second check.",

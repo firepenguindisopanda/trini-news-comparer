@@ -6,6 +6,7 @@
 
 import type { ReadArticle } from "../../server/services/articleReader.js";
 import type { ComparisonClaim, EvidencePoint } from "../types.js";
+import { findUnsupportedTitles } from "./titles.js";
 
 const MAX_ARTICLE_CHARS = 4_000;
 const MAX_PASSAGE_CHARS = 800;
@@ -163,6 +164,12 @@ function saysTheSameTwice(text: string): boolean {
   return sides.length === 2 && sides[0] === sides[1];
 }
 
+/** Job titles in the text that the passages don't back up, if there are any. */
+export function labelTitles(text: string, passages: Passage[]): { aiWording?: string[] } {
+  const aiWording = findUnsupportedTitles(text, passages);
+  return aiWording.length > 0 ? { aiWording } : {};
+}
+
 export interface RawClaim {
   text?: unknown;
   citations?: unknown;
@@ -181,7 +188,7 @@ export function checkClaims(raw: unknown, passages: Passage[]): ComparisonClaim[
     const evidence = checkFindings(claim.citations.map((citation) => ({ ...citation, text })), passages)
       .filter((e) => named.includes(e.sourceName));
     const quoted = new Set(evidence.map((e) => e.sourceName));
-    return named.length > 0 && named.every((outlet) => quoted.has(outlet)) ? [{ text, evidence }] : [];
+    return named.length > 0 && named.every((outlet) => quoted.has(outlet)) ? [{ text, evidence, ...labelTitles(text, passages) }] : [];
   });
 }
 

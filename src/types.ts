@@ -8,6 +8,8 @@ export interface EvidencePoint {
   sourceName: string;
   articleUrl: string;
   articleTitle: string;
+  /** Parts of the text that no article we read backs up. Shown with a label. */
+  aiWording?: string[];
   /** The second check gave no verdict on this one. */
   unchecked?: boolean;
 }
@@ -19,6 +21,8 @@ export interface NewsSourceReport {
   synopsis: string;
   /** The second check skipped part of the synopsis. */
   synopsisUnchecked?: boolean;
+  /** Like aiWording, for the synopsis. */
+  synopsisAiWording?: string[];
   toneAngle: string;
   detailsEmphasized: EvidencePoint[];
   /** Only in results stored before the grid, which replaced it. */
@@ -52,6 +56,8 @@ export interface FactCell {
 /** One row of the grid, with a cell for every outlet. */
 export interface Fact {
   text: string;
+  /** Parts of the text that no article we read backs up. Shown with a label. */
+  aiWording?: string[];
   cells: FactCell[];
 }
 
@@ -63,6 +69,8 @@ export interface SharedArticle {
 /** A comparison statement, with a quote from every outlet it names. */
 export interface ComparisonClaim {
   text: string;
+  /** Parts of the text that no article we read backs up. Shown with a label. */
+  aiWording?: string[];
   evidence: EvidencePoint[];
   /** The second check gave no verdict on this one. */
   unchecked?: boolean;
@@ -72,6 +80,8 @@ export interface NewsSynthesis {
   /** The claims as plain text, or an explanation when there are none. */
   overallAnalysis: string;
   keyTakeaway: string;
+  /** Like aiWording, for the takeaway. */
+  takeawayAiWording?: string[];
   claims: ComparisonClaim[];
 }
 

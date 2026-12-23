@@ -47,7 +47,7 @@ User -> Express API (202 Accepted)
                           │   ├─    FactFinder, then FactChecker per outlet (the grid; code decides each box)
                           │   ├─ 4. CrossSourceSynthesizer
                           │   ├─    Check quotes      (code: every outlet named must be quoted)
-                          │   └─ 5. Verifier          (each sentence; failures are removed)
+                          │   └─ 5. Verifier          (each sentence; failures are labelled)
                           │
                           └─ No AI available: list matching headlines, with no analysis
 ```

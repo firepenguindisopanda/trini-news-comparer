@@ -6,7 +6,7 @@ import { findOutlet } from "../lib/outlets";
 import type { NewsComparisonResult, SharedArticle } from "../types";
 import { ButtonAnchor, ButtonLink } from "./Button";
 import ComparisonActions from "./ComparisonActions";
-import { EvidenceList } from "./Evidence";
+import { AiText, EvidenceList } from "./Evidence";
 import FactGrid from "./FactGrid";
 import HeadlineList from "./HeadlineList";
 import Notice from "./Notice";
@@ -147,7 +147,7 @@ export default function ComparisonResult({
   result: NewsComparisonResult;
   expiresAt: number | null;
 }) {
-  const { claims, overallAnalysis, keyTakeaway } = result.synthesis;
+  const { claims, overallAnalysis, keyTakeaway, takeawayAiWording } = result.synthesis;
   // Results stored before the grid don't have these.
   const { facts = [], sharedArticles = [] } = result;
   const hasGrid = facts.length > 0;
@@ -183,7 +183,7 @@ export default function ComparisonResult({
       )}
       <Section title={hasGrid ? "How they differ" : "What the outlets reported"}>
         <CheckNotes result={result} />
-        {keyTakeaway && <p className="mb-5 max-w-[60ch] text-xl leading-snug">{keyTakeaway}</p>}
+        {keyTakeaway && <p className="mb-5 max-w-[60ch] text-xl leading-snug"><AiText text={keyTakeaway} aiWording={takeawayAiWording} /></p>}
         {claims.length > 0 ? (
           <>
             <p className="mb-3 text-muted">Open a line to see the words behind it.</p>

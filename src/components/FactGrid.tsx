@@ -5,7 +5,7 @@ import { findOutlet } from "../lib/outlets";
 import type { Fact, FactCell, NewsSourceReport, SharedArticle } from "../types";
 import ArticleLink from "./ArticleLink";
 import { Button } from "./Button";
-import { Quote } from "./Evidence";
+import { AiText, Quote } from "./Evidence";
 import FactIcon from "./FactIcon";
 import { OutletMark, OutletName } from "./OutletMark";
 
@@ -65,7 +65,7 @@ function FactList({ facts, shared, reports }: GridProps) {
           <li key={fact.text} className="border-t border-line">
             <details>
               <summary className="py-3.5 text-[17px] font-semibold">
-                {fact.text}
+                <AiText text={fact.text} aiWording={fact.aiWording} />
                 <span className="mt-1 block text-[15px] font-normal text-muted">
                   Reported by {reportedBy.map((cell) => findOutlet(cell.outlet).shortName).join(", ")}
                 </span>
@@ -123,7 +123,7 @@ function FactTable({ facts, shared, reports }: GridProps) {
           {facts.map((item, i) => (
             <tr key={item.text} className="border-t border-line">
               <th scope="row" className="py-3.5 pr-4 align-middle leading-snug font-semibold">
-                {item.text}
+                <AiText text={item.text} aiWording={item.aiWording} />
               </th>
               {item.cells.map((c) => {
                 const pressed = i === row && c.outlet === cell.outlet;
