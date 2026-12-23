@@ -1,41 +1,36 @@
-# Render Blueprint - Trinidad News Comparer
+# Render Blueprint for the free plan. Steps are in README.md, under "Deployment (Render)".
 #
-# Deploy with:
-#   render blueprint launch
-# or connect this repo to Render and it auto-detects render.yaml.
-#
-# Free tier:
-#   - Web service spins down after 15 min idle (cold start ~30s on next visit)
-#   - Worker is OPTIONAL - the app works without it (cache misses scrape live)
-#   - 750 hours/month total across all services
-#
-# Upgrade to Starter ($7/mo each) for:
-#   - Always-on web service (no cold starts)
-#   - Background worker keeps cache warm so responses are faster
+# A free service sleeps after 15 minutes without visitors, and the first visit
+# after that waits while it starts. The background worker isn't included, because
+# Render has no free workers. The site collects headlines itself when they are needed.
 
 services:
-  # Web Service
   - type: web
     name: trinidad-news-comparer
-    runtime: node
-    repo: https://github.com/YOUR_USER/trinidad-news-comparer  # change me
+    runtime: docker
     plan: free
     region: virginia
+    branch: main
 
-    buildCommand: npm run build
-    startCommand: npm run start
+    # Waits for .github/workflows/checks.yml to pass.
+    autoDeployTrigger: checksPass
 
-    healthCheckPath: /api/cache/health
+    # Must not use Redis. Render calls it every few seconds, which alone could
+    # use up Upstash's free monthly allowance.
+    healthCheckPath: /api/live
 
+    # Render asks for each "sync: false" value when you create the Blueprint.
     envVars:
-      - key: NODE_ENV
-        value: production
       - key: NVIDIA_NIM_API_KEY
         sync: false
       - key: UPSTASH_REDIS_REST_URL
         sync: false
       - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
+      # Lets you delete a comparison early. Render makes up a value.
+      - key: ADMIN_KEY
+        generateValue: true
+      # Pusher is optional. Without it the page checks for progress every 3 seconds.
       - key: PUSHER_APP_ID
         sync: false
       - key: PUSHER_KEY
@@ -44,28 +39,8 @@ services:
         sync: false
       - key: PUSHER_CLUSTER
         value: us2
+      # Same as PUSHER_KEY. Built into the page, so a change needs a new deploy.
       - key: VITE_PUSHER_KEY
         sync: false
       - key: VITE_PUSHER_CLUSTER
         value: us2
-      - key: APP_URL
-        value: https://trinidad-news-comparer.onrender.com  # change me
-
-  # Background Worker (optional - comment out on free tier to save hours)
-  # - type: worker
-  #   name: trinidad-news-comparer-worker
-  #   runtime: node
-  #   repo: https://github.com/YOUR_USER/trinidad-news-comparer
-  #   plan: free
-  #   region: virginia
-  #   buildCommand: npm run build
-  #   startCommand: npm run start:worker
-  #   envVars:
-  #     - key: NODE_ENV
-  #       value: production
-  #     - key: UPSTASH_REDIS_REST_URL
-  #       sync: false
-  #     - key: UPSTASH_REDIS_REST_TOKEN
-  #       sync: false
-  #     - key: WORKER_SCRAPE_INTERVAL_MINUTES
-  #       value: "5"

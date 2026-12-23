@@ -4,7 +4,6 @@ import path from "path";
 import dotenv from "dotenv";
 import crypto from "crypto";
 import pinoHttp from "pino-http";
-import { createServer as createViteServer } from "vite";
 import { fetchHeadlinePool, fetchNewsSnapshot, refreshAllNews } from "./scraper.js";
 import { cacheHealth, getClient, getRecentComparisonId, normaliseTopic, setRecentComparisonId, TTL } from "./server/services/cache.js";
 import { rateLimiter } from "./server/middleware/rateLimiter.js";
@@ -27,7 +26,7 @@ import { getOrGenerateBrief, generateBrief } from "./server/services/briefCompos
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 const log = childLogger({ module: "server" });
 
@@ -51,6 +50,11 @@ const comparisons = new ComparisonStore(getClient());
 const inputClassifier = nvidiaApiKey
   ? createNimClassifier(nvidiaApiKey, resolveModels(process.env).guardrailModel)
   : undefined;
+
+// For the host's health checks. They come every few seconds, so this must not use Redis or be logged.
+app.get("/api/live", (_req, res) => {
+  res.json({ status: "ok" });
+});
 
 // Regular Express middleware
 app.use(compression());
@@ -266,7 +270,9 @@ app.post("/api/admin/brief/refresh", rateLimiter({ max: 3, windowSec: 60, prefix
 // Configure Vite middleware for development or Static Asset serving for production
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
-    const vite = await createViteServer({
+    // Loaded only here. It is slow to load and not installed in production.
+    const { createServer } = await import("vite");
+    const vite = await createServer({
       server: { middlewareMode: true },
       appType: "spa",
     });

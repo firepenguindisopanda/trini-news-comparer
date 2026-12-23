@@ -59,7 +59,7 @@ NVIDIA retires hosted models from time to time. Its list also includes some mode
 - **LLM:** NVIDIA NIMs API, models set by environment variables
 - **Cache:** Upstash Redis (REST-based, no TCP needed)
 - **Real-Time:** Pusher Channels
-- **Deployment:** Render (Web Service + Background Worker)
+- **Deployment:** Render, with checks on GitHub Actions
 
 ---
 
@@ -153,51 +153,28 @@ Produces three outputs in `dist/`:
 
 ## Deployment (Render)
 
-This project includes a [`render.yaml`](render.yaml) blueprint for one-click deployment on Render.
+[`render.yaml`](render.yaml) sets up the site on Render's free plan, using the [Dockerfile](Dockerfile).
 
-### Services
+### Before you start
 
-| Service | Plan | Command |
-|---------|------|---------|
-| **Web** | Starter ($7/mo) | `npm run start` |
-| **Worker** | Starter ($7/mo) | `npm run start:worker` |
+You need a free [Upstash Redis](https://console.upstash.com) database and an [NVIDIA API key](https://build.nvidia.com). [Pusher Channels](https://pusher.com/channels) is optional.
 
-### Manual Deploy Steps
+### Steps
 
-1. Push your repo to GitHub/GitLab
-2. In the Render Dashboard, create a **new Blueprint**
-3. Connect your repo - Render auto-detects `render.yaml`
-4. Set the environment variables in the Render dashboard (or in `render.yaml`):
+1. Push the repo to GitHub and wait for **Checks** to pass on the Actions tab.
+2. In the Render dashboard, choose **New > Blueprint** and connect the repo.
+3. Enter the values Render asks for. `VITE_PUSHER_KEY` is the same as `PUSHER_KEY`. If you don't use Pusher, delete its lines from `render.yaml` before step 1.
+4. When the deploy finishes, open the `onrender.com` address and run a comparison.
+5. If you want to delete comparisons early, copy the `ADMIN_KEY` Render made, under **Environment**.
 
-   - `NVIDIA_NIM_API_KEY`
-   - `UPSTASH_REDIS_REST_URL`
-   - `UPSTASH_REDIS_REST_TOKEN`
-   - `PUSHER_APP_ID`, `PUSHER_KEY`, `PUSHER_SECRET`, `PUSHER_CLUSTER`
-   - `VITE_PUSHER_KEY`, `VITE_PUSHER_CLUSTER`
-   - `APP_URL` (set to your Render domain, e.g. `https://your-app.onrender.com`)
+After that, every push to `main` goes live once its checks pass.
 
-5. Deploy - Render builds using `npm run build` and starts both services
+### What to expect on the free plan
 
-### Blueprint (render.yaml) Summary
-
-```yaml
-services:
-  - type: web
-    name: trinidad-news-comparer
-    env: node
-    buildCommand: npm run build
-    startCommand: npm run start
-    plan: starter
-
-  - type: worker
-    name: trinidad-news-comparer-worker
-    env: node
-    buildCommand: npm run build
-    startCommand: npm run start:worker
-    plan: starter
-```
-
-**Important:** Both services share the same build step. The worker shares the Redis cache with the web service - no additional infrastructure needed.
+- The site sleeps after 15 minutes without visitors. The next visitor waits while it starts and collects headlines.
+- A deploy or restart stops any comparison that is running. Finished ones are kept in Redis.
+- There is no background worker. The site collects headlines when someone needs them, so a quiet day may leave gaps in the two-day headline store.
+- The health check is `/api/live`. Don't point it, or an uptime monitor, at `/api/health` or `/api/cache/health`. Those contact Redis every time and could use up Upstash's free allowance.
 
 ---
 
@@ -227,7 +204,7 @@ services:
 | `PUSHER_CLUSTER` | No | `us2` | Pusher cluster region |
 | `VITE_PUSHER_KEY` | No | - | Must match `PUSHER_KEY` (inlined into frontend bundle) |
 | `VITE_PUSHER_CLUSTER` | No | `us2` | Must match `PUSHER_CLUSTER` |
-| `APP_URL` | No | `http://localhost:3000` | Public URL (for SEO/opengraph) |
+| `PORT` | No | `3000` | Port the server listens on. Render sets it |
 | `WORKER_SCRAPE_INTERVAL_MINUTES` | No | `5` | Background scrape interval |
 
 ---
