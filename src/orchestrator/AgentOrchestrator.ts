@@ -1,11 +1,14 @@
 /**
  * AgentOrchestrator
  *
- * Runs the 5-agent NVIDIA NIMs comparison pipeline:
+ * Runs the NVIDIA NIMs comparison pipeline:
  *   1. TopicExpander    - enriches user topic
  *   2. ArticleMatcher   - picks relevant headlines
  *      (code then reads those articles and numbers their passages)
- *   3. SourceAnalyst    - per-source tone/emphasis/omissions (parallel)
+ *   3. SourceAnalyst    - per-source tone and emphasis (parallel)
+ *      FactFinder       - lists the facts to compare (parallel with 3)
+ *      FactChecker      - looks for each fact in one outlet's full text
+ *      (code decides what each box of the grid may say; see facts.ts)
  *   4. CrossSynthesizer - cross-source comparison
  *      (code drops any finding whose quote is not in the passage it cites)
  *   5. Verifier         - checks that the evidence supports what is left
@@ -21,21 +24,25 @@ import {
   ARTICLE_MATCHER_PROMPT,
   SOURCE_ANALYST_PROMPT,
   CROSS_SOURCE_SYNTHESIZER_PROMPT,
+  FACT_FINDER_PROMPT,
+  FACT_CHECKER_PROMPT,
   VERIFIER_PROMPT,
   TOPIC_EXPANDER_SCHEMA,
   ARTICLE_MATCHER_SCHEMA,
   SOURCE_ANALYST_SCHEMA,
   CROSS_SOURCE_SYNTHESIZER_SCHEMA,
+  FACT_FINDER_SCHEMA,
+  FACT_CHECKER_SCHEMA,
   VERIFIER_SCHEMA,
 } from "./prompts.js";
-import type { ComparisonClaim, EvidencePoint, ScrapedArticle, NewsSourceReport, NewsComparisonResult, NewsSynthesis } from "../types.js";
-import { buildPassages, checkClaims, checkFindings, filterSentences, forPrompt, omissionCandidates, splitSentences, type Passage, type RawClaim, type RawFinding } from "./evidence.js";
+import type { ComparisonClaim, ComparisonProgress, EvidencePoint, Fact, ScrapedArticle, SharedArticle, NewsSourceReport, NewsComparisonResult, NewsSynthesis } from "../types.js";
+import { buildPassages, checkClaims, checkFindings, claimsAbsence, filterSentences, forPrompt, splitSentences, type Passage, type RawClaim, type RawFinding } from "./evidence.js";
+import { checkFacts, decideCells, findSharedArticles, rankFacts, readVerdict, type RawFactCheck, type Verdict } from "./facts.js";
+import { isOneText } from "../lib/facts.js";
+import { outletsNotLoaded } from "../lib/outlets.js";
 import { readArticles, type ReadArticle } from "../../server/services/articleReader.js";
-import { balanceBySource, groupBySource } from "../../server/services/headlineMatcher.js";
+import { balanceBySource, groupBySource, matchHeadlines, similarTitles } from "../../server/services/headlineMatcher.js";
 import { publishProgress, type ProgressPayload } from "../../server/services/pusher.js";
-import {
-  setCachedComparison,
-} from "../../server/services/cache.js";
 import { childLogger } from "../../server/services/logger.js";
 import { applyOutputGuardrail } from "../../server/services/outputGuardrail.js";
 import { getCheckpoint, setCheckpoint } from "../../server/services/cache.js";
@@ -54,8 +61,22 @@ export class AnalysisUnavailableError extends Error {
 
 /** Most headlines sent to the matcher, shared evenly between sources. */
 const MAX_HEADLINES = 150;
-const MIN_RELEVANCE = 0.5;
+/** The matcher scores the same story 0.7 or more. Below that, outlets would look silent on stories they never covered. */
+const MIN_RELEVANCE = 0.7;
+const SAME_STORY = 0.9;
 const MAX_ARTICLES_PER_SOURCE = 3;
+/** Enough for three long articles. Beyond it, absences can't be judged. */
+const MAX_CHECK_CHARS = 40_000;
+const REMOVED_SYNOPSIS = "The AI's description did not pass its checks, so it was removed.";
+
+/** When there are too many headlines for the matcher, keep the ones sharing words with the topic. */
+export function pickCandidates(articles: ScrapedArticle[], terms: string[]): ScrapedArticle[] {
+  if (articles.length <= MAX_HEADLINES) return balanceBySource(articles, MAX_HEADLINES);
+  const likely = new Set(terms.flatMap((term) => matchHeadlines(term, articles)));
+  const rest = articles.filter((a) => !likely.has(a));
+  const first = balanceBySource([...likely], MAX_HEADLINES);
+  return [...first, ...balanceBySource(rest, MAX_HEADLINES - first.length)];
+}
 
 /** Quick non-crypto hash for article-set invalidation. */
 function simpleHash(items: string[]): string {
@@ -90,7 +111,6 @@ interface ArticleMatcherOutput {
 
 interface Check {
   verified: boolean;
-  issues: string[];
   failed: boolean;
 }
 
@@ -110,6 +130,12 @@ interface VerifierOutput {
 
 export interface OrchestratorConfig extends ModelConfig {
   nvidiaApiKey: string;
+}
+
+export interface CompareOptions {
+  /** Outlets that gave nothing in the latest check. */
+  notLoaded?: string[];
+  onProgress?: (change: Partial<ComparisonProgress>) => void;
 }
 
 //
@@ -205,7 +231,7 @@ export class AgentOrchestrator {
       `Matching ${articles.length} articles to topic…`, 25);
 
     try {
-      const candidates = balanceBySource(articles, MAX_HEADLINES);
+      const candidates = pickCandidates(articles, [expanded.originalTopic, ...expanded.searchTerms]);
       const { data } = await this.nvidia.chat<{ matchedArticles?: { id: number; relevanceScore: number }[] }>({
         model: this.cfg.matcherModel,
         systemPrompt: ARTICLE_MATCHER_PROMPT,
@@ -220,8 +246,11 @@ export class AgentOrchestrator {
 
       // The model only returns ids and scores; everything else comes from the scrape.
       const scores = new Map((data.matchedArticles ?? []).map((m) => [m.id, Number(m.relevanceScore) || 0]));
+      // The AI can miss an outlet's near-identical headline, which would make that outlet look silent.
+      const anchors = [expanded.originalTopic, ...candidates.filter((_, id) => scores.get(id) >= SAME_STORY).map((a) => a.title)];
+      const twin = (title: string) => anchors.some((anchor) => similarTitles(anchor, title));
       const matched = candidates
-        .map((a, id) => ({ ...a, relevanceScore: scores.get(id) ?? 0 }))
+        .map((a, id) => ({ ...a, relevanceScore: Math.max(scores.get(id) ?? 0, twin(a.title) ? SAME_STORY : 0) }))
         .filter((a) => a.relevanceScore >= MIN_RELEVANCE)
         .sort((a, b) => b.relevanceScore - a.relevanceScore);
 
@@ -290,26 +319,18 @@ export class AgentOrchestrator {
         synopsis: "The app could not read this outlet's article, so only its headline is used.",
         toneAngle: "Not assessed",
         detailsEmphasized: [],
-        detailsOmittedOrDownplayed: [],
       };
     }
 
     const own = passages.filter((p) => p.source === sourceName);
-    const others = omissionCandidates(passages, sourceName);
-    // Saying what an outlet left out needs the full text of what it did publish.
-    const canJudgeOmissions = others.length > 0 && articles.every((a) => a.basis === "article");
 
     try {
       const { data } = await this.nvidia.chat<{
-        synopsis?: string; toneAngle?: string; emphasized?: RawFinding[]; notMentioned?: RawFinding[];
+        synopsis?: string; toneAngle?: string; emphasized?: RawFinding[];
       }>({
         model: this.cfg.analystModel,
         systemPrompt: SOURCE_ANALYST_PROMPT,
-        userContent: JSON.stringify({
-          topic, outlet: sourceName, canJudgeOmissions,
-          outletPassages: forPrompt(own),
-          otherPassages: canJudgeOmissions ? forPrompt(others) : [],
-        }),
+        userContent: JSON.stringify({ topic, outlet: sourceName, passages: forPrompt(own) }),
         agent: "SourceAnalyst",
         requestId: `analyst-${sourceName.replace(/\s+/g, "-")}-${Date.now()}`,
         responseSchema: SOURCE_ANALYST_SCHEMA,
@@ -318,14 +339,93 @@ export class AgentOrchestrator {
 
       return {
         ...base,
-        synopsis: data.synopsis,
+        synopsis: filterSentences(data.synopsis, (sentence) => !claimsAbsence(sentence)) || REMOVED_SYNOPSIS,
         toneAngle: data.toneAngle || "Not assessed",
         detailsEmphasized: checkFindings(data.emphasized, own),
-        detailsOmittedOrDownplayed: canJudgeOmissions ? checkFindings(data.notMentioned, others) : [],
       };
     } catch (err) {
       log.warn({ err: (err as Error).message, sourceName }, "SourceAnalyst failed");
       return null;
+    }
+  }
+
+  //
+  // The grid - FactFinder, then one FactChecker per outlet
+  //
+
+  /** Which outlet reported which fact. Empty if the AI failed or nothing passed. */
+  private async compareFacts(
+    topic: string,
+    headlines: ScrapedArticle[],
+    read: ReadArticle[],
+    passages: Passage[],
+    shared: SharedArticle[][],
+    sessionId: string,
+  ): Promise<Fact[]> {
+    try {
+      const { data } = await this.nvidia.chat<{ facts?: unknown }>({
+        model: this.cfg.synthesizerModel,
+        systemPrompt: FACT_FINDER_PROMPT,
+        userContent: JSON.stringify({ topic, passages: forPrompt(passages) }),
+        maxTokens: 4096,
+        agent: "FactFinder",
+        requestId: `facts-${sessionId.slice(0, 8)}`,
+        responseSchema: FACT_FINDER_SCHEMA,
+      });
+      const found = checkFacts(data.facts, passages);
+      if (found.length === 0) return [];
+
+      const texts = found.map((fact) => fact.text);
+      const byOutlet = new Map(await Promise.all(
+        [...groupBySource(read)].map(async ([outlet, articles]) =>
+          [outlet, await this.checkOutlet(topic, texts, outlet, articles, sessionId)] as const),
+      ));
+      const facts = found.map((fact, i): Fact => ({
+        text: fact.text,
+        cells: decideCells(fact, new Map([...byOutlet].map(([outlet, verdicts]) => [outlet, verdicts[i]])), read, headlines),
+      }));
+      const ranked = rankFacts(facts, shared);
+      log.info({ found: found.length, kept: ranked.length }, "Facts checked");
+      return ranked;
+    } catch (err) {
+      log.warn({ err: (err as Error).message }, "FactFinder failed");
+      return [];
+    }
+  }
+
+  /** Look for every fact in the whole of one outlet's text. */
+  private async checkOutlet(
+    topic: string,
+    facts: string[],
+    outlet: string,
+    articles: ReadArticle[],
+    sessionId: string,
+  ): Promise<Verdict[]> {
+    const unsure = facts.map((): Verdict => ({ kind: "unsure" }));
+    const length = articles.flatMap((a) => a.paragraphs).join("").length;
+    if (length > MAX_CHECK_CHARS) return unsure;
+    const own = buildPassages(articles, Infinity);
+
+    try {
+      const { data } = await this.nvidia.chat<{ sameStory?: boolean; checks?: RawFactCheck[] }>({
+        model: this.cfg.verifierModel,
+        systemPrompt: FACT_CHECKER_PROMPT,
+        userContent: JSON.stringify({
+          topic, outlet, passages: forPrompt(own), facts: facts.map((text, i) => ({ id: `F${i + 1}`, text })),
+        }),
+        maxTokens: 4096,
+        agent: "FactChecker",
+        requestId: `check-facts-${outlet.replace(/\s+/g, "-")}-${sessionId.slice(0, 8)}`,
+        responseSchema: FACT_CHECKER_SCHEMA,
+      });
+      const byId = new Map((data.checks ?? []).map((check) => [check.id, check]));
+      const verdicts = facts.map((text, i) => readVerdict(byId.get(`F${i + 1}`), text, own));
+      if (data.sameStory === true) return verdicts;
+      // An outlet that wasn't covering this story didn't leave anything out of it.
+      return verdicts.map((verdict) => (verdict.kind === "absent" ? { kind: "unsure" } : verdict));
+    } catch (err) {
+      log.warn({ err: (err as Error).message, outlet }, "FactChecker failed");
+      return unsure;
     }
   }
 
@@ -337,6 +437,7 @@ export class AgentOrchestrator {
     topic: string,
     reports: NewsSourceReport[],
     passages: Passage[],
+    shared: SharedArticle[][],
     sessionId: string,
   ): Promise<Draft> {
     await this.pub(sessionId, "synthesizer", "started",
@@ -344,8 +445,9 @@ export class AgentOrchestrator {
 
     const userContent = JSON.stringify({
       topic,
+      sharedText: shared.map((group) => [...new Set(group.map((a) => a.outlet))]),
       passages: forPrompt(passages),
-      reports: reports.map(({ sourceName, synopsis, toneAngle, basis }) => ({ sourceName, synopsis, toneAngle, basis })),
+      reports: reports.map(({ sourceName, synopsis, basis }) => ({ sourceName, synopsis, basis })),
     });
 
     let answered = false;
@@ -361,11 +463,13 @@ export class AgentOrchestrator {
           responseSchema: CROSS_SOURCE_SYNTHESIZER_SCHEMA,
         });
         answered = true;
-        const claims = checkClaims(data.claims, passages);
+        // Outlets that ran the same article can't differ, whatever the AI says.
+        const usable = (raw: unknown) => checkClaims(raw, passages).filter((claim) => !isOneText(claim.evidence, shared));
+        const claims = usable(data.claims);
         if (claims.length === 0) throw new Error("No claim had a valid quote from every outlet it names");
         log.info({ model, returned: data.claims?.length, kept: claims.length }, "Claims checked");
         await this.pub(sessionId, "synthesizer", "completed", "Comparison written", 85);
-        return { claims, takeaway: checkClaims([data.takeaway], passages)[0] };
+        return { claims, takeaway: usable([data.takeaway])[0] };
       } catch (err) {
         log.warn({ err: (err as Error).message, model }, "Synthesizer failed");
       }
@@ -408,7 +512,6 @@ export class AgentOrchestrator {
     for (const report of described) {
       addText(report.synopsis, report.sourceName);
       addPoints(report.detailsEmphasized, "emphasized", report.sourceName);
-      addPoints(report.detailsOmittedOrDownplayed, "notMentioned", report.sourceName);
     }
 
     try {
@@ -423,52 +526,63 @@ export class AgentOrchestrator {
       });
 
       const verdicts = new Map((data.checks ?? []).map((c) => [c.id, c]));
-      const unchecked = [...items.values()].filter((item) => !verdicts.has(String(item.id))).length;
+      const isUnchecked = (key: Key) => items.has(key) && !verdicts.has(String(items.get(key)!.id));
+      const unchecked = [...items.keys()].filter(isUnchecked).length;
+      if (unchecked === items.size) throw new Error("No verdicts returned");
       const removed = [...items.values()].filter((item) => verdicts.get(String(item.id))?.supported === false);
       const keep = (key: Key) => verdicts.get(String(items.get(key)?.id))?.supported !== false;
 
+      const hadClaims = draft.claims.length > 0;
       draft.claims = draft.claims.filter(keep);
       if (draft.takeaway && !keep(draft.takeaway)) draft.takeaway = undefined;
       for (const report of described) {
-        report.synopsis = filterSentences(report.synopsis, keep) || "The AI's description did not pass its checks, so it was removed.";
+        report.synopsis = filterSentences(report.synopsis, keep) || REMOVED_SYNOPSIS;
         report.detailsEmphasized = report.detailsEmphasized.filter(keep);
-        report.detailsOmittedOrDownplayed = report.detailsOmittedOrDownplayed.filter(keep);
       }
 
-      const issues: string[] = [];
-      if (unchecked > 0) issues.push(`${unchecked} of ${items.size} statements could not be checked.`);
-      if (draft.claims.length === 0) issues.push("The comparison was removed because the articles did not support it.");
-      const verified = issues.length === 0;
+      // Say so beside each one, not across the whole page.
+      for (const claim of draft.claims) if (isUnchecked(claim)) claim.unchecked = true;
+      if (draft.takeaway && isUnchecked(draft.takeaway)) draft.takeaway = undefined;
+      for (const report of described) {
+        if (report.synopsis.split(/\n+/).flatMap(splitSentences).some(isUnchecked)) report.synopsisUnchecked = true;
+        for (const point of report.detailsEmphasized) if (isUnchecked(point)) point.unchecked = true;
+      }
+      const verified = unchecked === 0 && !(hadClaims && draft.claims.length === 0);
       log.info({
         items: items.size, unchecked,
         removed: removed.map((item) => ({ type: item.type, text: item.text, reason: verdicts.get(String(item.id))?.reason })),
       }, "Verification complete");
       await this.pub(sessionId, "verifier", "completed",
         `Checked ${items.size - unchecked} statements and removed ${removed.length}`, 95, { verified });
-      return { verified, issues, failed: false };
+      return { verified, failed: false };
     } catch (err) {
       log.warn({ err: (err as Error).message }, "Verifier failed");
       await this.pub(sessionId, "verifier", "failed", "Verification unavailable", 95);
-      return { verified: false, issues: ["The automatic check could not be completed"], failed: true };
+      return { verified: false, failed: true };
     }
   }
 
   //
-  // Public entry point - runs the full 5-agent pipeline
+  // Public entry point - runs the full pipeline
   //
 
   async compareNews(
     topic: string,
     scrapedArticles: ScrapedArticle[],
     sessionId: string,
-  ): Promise<{ result: NewsComparisonResult; cost: number }> {
+    { notLoaded = outletsNotLoaded(scrapedArticles), onProgress = () => {} }: CompareOptions = {},
+  ): Promise<{ result: NewsComparisonResult; cost: number; complete: boolean }> {
     await this.pub(sessionId, "orchestrator", "started", `Multi-agent analysis for "${topic}"`, 0,
       { sessionId });
 
     // Agent 1: Topic Expansion (checkpointable - independent of articles) ---
     const expanderCheck = await getCheckpoint<TopicExpanderOutput>(topic, "expander");
     let expanded: TopicExpanderOutput;
-    if (expanderCheck) {
+    if (scrapedArticles.some((a) => a.title === topic)) {
+      // The reader picked a real headline, so there is nothing to guess.
+      expanded = { expandedTopic: topic, searchTerms: [topic], entities: [], originalTopic: topic };
+      await this.pub(sessionId, "topicExpander", "completed", "Topic is a headline", 20);
+    } else if (expanderCheck) {
       expanded = expanderCheck.data;
       log.info({ topic }, "Loaded TopicExpander from checkpoint");
       await this.pub(sessionId, "topicExpander", "completed", "Loaded from cache", 20);
@@ -492,15 +606,26 @@ export class AgentOrchestrator {
     // Read the best matches from each outlet and number their passages ---
     const toRead = [...groupBySource(matchedOutput.matchedArticles).values()]
       .flatMap((group) => group.slice(0, MAX_ARTICLES_PER_SOURCE));
+    // Updated in place below, so whoever holds this list sees each article as it is read.
+    const waiting: ComparisonProgress["articles"] = toRead.map(({ title, link, source }) => ({ title, link, source }));
+    onProgress({ step: 1, articles: waiting });
     await this.pub(sessionId, "articleReader", "started", `Reading ${toRead.length} articles…`, 42);
-    const read = await readArticles(toRead);
+    const read = await readArticles(toRead, ({ link, basis }) => {
+      waiting[waiting.findIndex((a) => a.link === link)].basis = basis;
+    });
     const passages = buildPassages(read);
     const withText = read.filter((a) => a.basis !== "headline").length;
     log.info({ matched: matchedOutput.matchedArticles.length, toRead: toRead.length, withText }, "Articles read");
+    onProgress({ step: 2 });
     await this.pub(sessionId, "articleReader", "completed", `Read ${withText} of ${toRead.length} articles`, 50);
 
     // Agent 3: Source Analysis (PARALLEL) ---
     const bySource = groupBySource(read);
+    const shared = findSharedArticles(read);
+    // Runs alongside the steps below, so the grid adds little to the wait.
+    const factsPromise = bySource.size >= 2 && withText > 0
+      ? this.compareFacts(topic, scrapedArticles, read, passages, shared, sessionId)
+      : null;
     await this.pub(sessionId, "sourceAnalysts", "started", `Analyzing ${bySource.size} outlets…`, 52);
     const reports = (await Promise.all(
       [...bySource].map(([sourceName, articles]) => this.analyzeSource(topic, sourceName, articles, passages)),
@@ -514,8 +639,15 @@ export class AgentOrchestrator {
     // Agents 4 and 5: compare, then check. Needs two outlets, at least one with text ---
     let synthesis: NewsSynthesis = { overallAnalysis: "", keyTakeaway: "", claims: [] };
     let check: Check | null = null;
+    let synthesisFailed = false;
     if (reports.length >= 2 && analysed.length >= 1) {
-      const draft = await this.synthesize(topic, reports, passages, sessionId);
+      const draft = await this.synthesize(topic, reports, passages, shared, sessionId).catch(async (err) => {
+        // The grid can stand on its own.
+        if (!(await factsPromise)?.length) throw err;
+        synthesisFailed = true;
+        return { claims: [] } as Draft;
+      });
+      onProgress({ step: 3 });
       check = await this.verify(draft, reports, passages, sessionId);
       synthesis = {
         claims: draft.claims,
@@ -526,12 +658,14 @@ export class AgentOrchestrator {
     } else {
       synthesis.overallAnalysis =
         reports.length === 0
-          ? `No headlines matching "${topic}" were found in the latest scan. Try a different search term.`
+          ? `No headlines matching "${topic}" were found in the last two days. Try a different search term.`
           : analysed.length === 0
             ? "Only headlines could be read for this topic, so there is no analysis. Follow the links to read the articles."
             : "Only one outlet's coverage could be found and analysed, so there is nothing to compare it with.";
       await this.pub(sessionId, "synthesizer", "skipped", "Not enough coverage to compare", 85);
     }
+
+    const facts = await factsPromise;
 
     // Assemble final result ---
     const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -542,12 +676,17 @@ export class AgentOrchestrator {
         : `Found ${count(matchedOutput.matchedArticles.length, "related headline")} from ${count(bySource.size, "outlet")}, and read ${count(withText, "article")}.`,
       lastUpdated: new Date().toISOString(),
       synthesis,
+      facts: facts ?? [],
+      sharedArticles: shared,
       sourcesFound: reports,
+      // An outlet that is in the result was covered by headlines we had kept.
+      outletsNotLoaded: notLoaded.filter((name) => !reports.some((r) => r.sourceName === name)),
       analysisStatus: "complete",
+      nothingToCompare: bySource.size === 0 ? "no_match" : bySource.size === 1 ? "one_outlet" : undefined,
       matchedHeadlines: [],
       // Without a comparison the verifier never ran, so don't claim a pass.
-      verificationStatus: !check ? "not_checked" : check.verified ? "verified" : "flagged",
-      verificationIssues: check?.issues ?? [],
+      verificationStatus: !check || check.failed ? "not_checked" : check.verified ? "verified" : "flagged",
+      verificationIssues: [],
     };
 
     // Output guardrail: PII redaction + optional content safety check
@@ -556,19 +695,17 @@ export class AgentOrchestrator {
     const safe = await applyOutputGuardrail(result as unknown as Record<string, unknown>, contentCheck);
     if (!safe) {
       result.verificationStatus = "flagged";
-      result.verificationIssues.push("Content flagged by output safety check.");
+      result.verificationIssues.push("An automatic check raised a concern about this wording, so read it with care.");
       log.warn({ topic }, "Output guardrail flagged content");
     }
 
-    // Cache only complete results, so a partial one is retried next time
-    const complete = analysed.length > 0 && reports.length === bySource.size && !matchedOutput.degraded && !check?.failed && !read.some((a) => a.deferred);
-    if (complete) await setCachedComparison(topic, result);
+    // Only complete results are reused, so a partial one, or a story other outlets may still pick up, is tried again
+    const complete = analysed.length > 0 && bySource.size > 1 && reports.length === bySource.size && !matchedOutput.degraded && !check?.failed && !synthesisFailed && (!facts || facts.length > 0) && !read.some((a) => a.deferred);
 
     const totalCost = this.nvidia.getTotalCost();
     log.info({ sources: reports.length, verified: check?.verified ?? null, cost: Number(totalCost.toFixed(5)) }, "Pipeline complete");
 
     await this.pub(sessionId, "orchestrator", "completed", "Analysis complete!", 100, {
-      result,
       sourceCount: reports.length,
       verified: check?.verified ?? null,
       cost: totalCost,
@@ -576,6 +713,6 @@ export class AgentOrchestrator {
       circuitState: this.getCircuitState(),
     });
 
-    return { result, cost: totalCost };
+    return { result, cost: totalCost, complete };
   }
 }

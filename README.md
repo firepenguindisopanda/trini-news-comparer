@@ -15,15 +15,16 @@ This tool is not a replacement for reading articles. It is a lens to help you se
 ```
 User -> Express API (202 Accepted)
          │
-         ├─ Cache hit? -> Return cached result immediately
+         ├─ Compared in the last 24 h? -> Open that comparison
          │
-         └─ Cache miss -> Background worker starts
+         └─ Otherwise -> Start a new comparison in the background
                           │
                           ├─ AgentOrchestrator (NVIDIA NIMs, primary)
                           │   ├─ 1. TopicExpander
                           │   ├─ 2. ArticleMatcher    (all headlines, shared evenly by source)
                           │   ├─    Read articles     (code: up to 3 per outlet)
                           │   ├─ 3. SourceAnalyst (parallel per source)
+                          │   ├─    FactFinder, then FactChecker per outlet (the grid; code decides each box)
                           │   ├─ 4. CrossSourceSynthesizer
                           │   ├─    Check quotes      (code: every outlet named must be quoted)
                           │   └─ 5. Verifier          (each sentence; failures are removed)
@@ -45,16 +46,16 @@ NVIDIA retires hosted models from time to time. Its list also includes some mode
 
 | Component | Role |
 |-----------|------|
-| **5-Agent Pipeline** | Topic expansion -> article matching -> per-source analysis -> cross-source synthesis -> verification |
+| **AI pipeline** | Topic expansion -> article matching -> per-source analysis and fact checks -> cross-source synthesis -> verification |
 | **Circuit Breaker** | After 3 consecutive failures the NVIDIA calls fail-fast for 30s, protecting downstream costs |
-| **Redis Cache** | Upstash Redis for scraped articles (5min TTL) and comparison results (24h TTL), plus rate limiting |
-| **Pusher Channels** | Real-time WebSocket progress events to the frontend for each agent stage |
+| **Redis Cache** | Upstash Redis for scraped articles (5 minutes), headlines to compare (two days after they were last listed) and finished comparisons (30 days, reused for repeat searches for 24 hours), plus rate limiting |
+| **Pusher Channels** | Optional. Tells the page to refresh its progress at once, instead of at its next 3-second check |
 | **Background Worker** | Separate process that scrapes all sources every 5 minutes to keep the cache warm |
 
 ### Tech Stack
 
 - **Backend:** Express.js, TypeScript, esbuild
-- **Frontend:** React 19, Vite, Tailwind CSS, Framer Motion
+- **Frontend:** React 19, Vite, Tailwind CSS, React Router
 - **LLM:** NVIDIA NIMs API, models set by environment variables
 - **Cache:** Upstash Redis (REST-based, no TCP needed)
 - **Real-Time:** Pusher Channels
@@ -124,12 +125,14 @@ Optionally start the background worker in a separate terminal:
 npm run dev:worker
 ```
 
+The worker checks every outlet each 5 minutes. CNC3 and TTT list only their newest 10 stories, so without it comparisons miss any story that came and went while nobody was using the app.
+
 ### 4. Verify it works
 
 - Open the browser -> you should see the Trinidad News Comparer UI
 - Click a preset topic or type a custom search
 - The 202 Accepted response starts the 5-agent pipeline
-- Progress events stream via Pusher (look for progress bar in the UI)
+- The page shows four steps and the articles as they are found
 - After ~15–30s the comparison result renders with source cards
 
 ### Building for production
@@ -218,11 +221,11 @@ services:
 | `LANGSMITH_PROJECT` | No | `default` | LangSmith project that receives the traces |
 | `UPSTASH_REDIS_REST_URL` | Yes | - | Upstash Redis REST endpoint |
 | `UPSTASH_REDIS_REST_TOKEN` | Yes | - | Upstash Redis auth token |
-| `PUSHER_APP_ID` | Yes | - | Pusher Channels app ID |
-| `PUSHER_KEY` | Yes | - | Pusher Channels key (public) |
-| `PUSHER_SECRET` | Yes | - | Pusher Channels secret |
+| `PUSHER_APP_ID` | No | - | Pusher Channels app ID |
+| `PUSHER_KEY` | No | - | Pusher Channels key (public) |
+| `PUSHER_SECRET` | No | - | Pusher Channels secret |
 | `PUSHER_CLUSTER` | No | `us2` | Pusher cluster region |
-| `VITE_PUSHER_KEY` | Yes | - | Must match `PUSHER_KEY` (inlined into frontend bundle) |
+| `VITE_PUSHER_KEY` | No | - | Must match `PUSHER_KEY` (inlined into frontend bundle) |
 | `VITE_PUSHER_CLUSTER` | No | `us2` | Must match `PUSHER_CLUSTER` |
 | `APP_URL` | No | `http://localhost:3000` | Public URL (for SEO/opengraph) |
 | `WORKER_SCRAPE_INTERVAL_MINUTES` | No | `5` | Background scrape interval |
@@ -239,6 +242,20 @@ services:
 
 ---
 
+## Comparison links
+
+Each comparison has its own address, `/c/<id>`, which works for 30 days for anyone who has it. Search engines are asked not to list these pages. Without Redis, links stop working when the server restarts.
+
+To delete one early, set `ADMIN_KEY` on the server, then run:
+
+```
+curl -X DELETE -H "Authorization: Bearer <ADMIN_KEY>" https://<your-site>/api/admin/comparisons/<id>
+```
+
+A `204` reply means it is gone.
+
+---
+
 ## Project Structure
 
 ```
@@ -248,16 +265,17 @@ services:
 ├── server/
 │   └── services/
 │       ├── cache.ts           # Upstash Redis cache service
+│       ├── comparisonStore.ts # Keeps each comparison for 30 days
+│       ├── storyGroups.ts     # Finds stories in several outlets, without AI
 │       ├── pusher.ts          # Pusher Channels real-time events
 │       └── comparisonRunner.ts # Async comparison runner (orchestrator + fallback)
 ├── src/
-│   ├── App.tsx                # Main React application
+│   ├── App.tsx                # Routes
 │   ├── types.ts               # Shared TypeScript types
-│   ├── components/
-│   │   ├── NewsSourceCard.tsx  # Source comparison card
-│   │   └── AboutDrawer.tsx     # About/transparency slide-out
-│   ├── hooks/
-│   │   └── useComparisonJob.ts # Pusher progress hook
+│   ├── pages/                 # One file per address
+│   ├── components/            # Shared interface parts
+│   ├── hooks/                 # Data loading and live progress
+│   ├── lib/                   # API client, history and formatting
 │   └── orchestrator/
 │       ├── AgentOrchestrator.ts  # 5-agent NVIDIA pipeline manager
 │       ├── CircuitBreaker.ts     # Circuit breaker pattern

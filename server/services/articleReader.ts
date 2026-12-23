@@ -9,6 +9,7 @@ import * as cheerio from "cheerio";
 import type { ScrapedArticle, TextBasis } from "../../src/types.js";
 import { cacheGet, cacheSet } from "./cache.js";
 import { groupBySource } from "./headlineMatcher.js";
+import { KeptEntries } from "./keepForDays.js";
 import { childLogger } from "./logger.js";
 import { checkRobots, USER_AGENT, waitTurn } from "./politeness.js";
 
@@ -59,8 +60,9 @@ async function load<T>(key: string): Promise<T | null> {
   return (await cacheGet<T>(key)) ?? (memory.get(key) as T | undefined) ?? null;
 }
 
-const feedKey = (source: string) => `text:feed:v1:${source}`;
-const pageKey = (link: string) => `text:page:v1:${link}`;
+// As long as the headlines, since a feed drops the text along with the story.
+const feedTexts = new KeptEntries<StoredText>("text:feed:v2");
+const pageKey = (link: string) => `text:page:v2:${link}`;
 
 export function cleanText(text: string): string {
   return text.replace(/\u00AD/g, "").replace(/\s+/g, " ").trim();
@@ -69,12 +71,14 @@ export function cleanText(text: string): string {
 export function htmlToParagraphs(html: string, selector: string): string[] {
   const $ = cheerio.load(html);
   $("script, style, figure, aside").remove();
-  return $(selector).map((_, el) => cleanText($(el).text())).get().filter((p) => p.length > 30);
+  return $(selector).map((_, el) => cleanText($(el).text())).get()
+    // Short lines can still matter ("He denied it all."), so only drop what no quote could use.
+    .filter((p) => p.split(" ").length >= 3);
 }
 
 /** Keep text a site publishes in its own RSS feed, so its pages needn't be fetched. */
-export async function saveFeedTexts(source: string, texts: Record<string, StoredText>): Promise<void> {
-  if (Object.keys(texts).length > 0) await save(feedKey(source), texts);
+export async function saveFeedTexts(texts: Record<string, StoredText>): Promise<void> {
+  await feedTexts.keep(texts);
 }
 
 function findPublishedAt(html: string): string | undefined {
@@ -120,11 +124,19 @@ async function readPage(
 }
 
 /** Read matched articles, one at a time per outlet and all outlets at once. */
-export async function readArticles(articles: ScrapedArticle[], budgetMs = 35_000): Promise<ReadArticle[]> {
+export async function readArticles(
+  articles: ScrapedArticle[],
+  onRead: (article: ReadArticle) => void = () => {},
+  budgetMs = 35_000,
+): Promise<ReadArticle[]> {
   const deadline = Date.now() + budgetMs;
   const perSource = [...groupBySource(articles).values()].map(async (group) => {
     const read: ReadArticle[] = [];
-    for (const article of group) read.push(await readArticle(article, deadline));
+    for (const article of group) {
+      const result = await readArticle(article, deadline);
+      read.push(result);
+      onRead(result);
+    }
     return read;
   });
   return (await Promise.all(perSource)).flat();
@@ -144,8 +156,7 @@ export async function readArticle(article: ScrapedArticle, deadline: number): Pr
       });
     }
     if (!text && policy.mode !== "headline") {
-      const feed = await load<Record<string, StoredText>>(feedKey(article.source));
-      text = feed?.[article.link] ?? null;
+      text = await feedTexts.get(article.link);
     }
   } catch (err) {
     log.warn({ err: (err as Error).message, link: article.link }, "Could not load stored text");

@@ -93,6 +93,7 @@ export async function applyOutputGuardrail(
     const textsToCheck = [
       synthesis.overallAnalysis,
       synthesis.keyTakeaway,
+      Array.isArray(result.facts) ? result.facts.map((fact) => fact.text).join(" ") : "",
     ].filter(Boolean) as string[];
 
     for (const text of textsToCheck) {

@@ -48,7 +48,7 @@ async function scrapeAndCache(): Promise<void> {
     const elapsed = Date.now() - startedAt;
 
     // 2. Cache the aggregated list (short TTL so it stays reasonably fresh)
-    await setCachedAllArticles(articles, TTL.ALL_ARTICLES);
+    await setCachedAllArticles({ articles, checkedAt: new Date().toISOString() }, TTL.ALL_ARTICLES);
 
     // 3. Cache per source
     const bySource = new Map<string, ScrapedArticle[]>();

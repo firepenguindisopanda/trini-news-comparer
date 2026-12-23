@@ -14,6 +14,9 @@ import { childLogger } from "./logger.js";
 
 const log = childLogger({ module: "input-guardrail" });
 
+/** Shown to the reader. */
+const NOT_NEWS = "We couldn't match that to a news topic. Try a person, place or event in the news.";
+
 //
 // Layer 1: Structural checks (zero NIM cost)
 //
@@ -51,21 +54,24 @@ function layer1(topic: string): Layer1Result {
 // Layer 2: Regex injection detection (zero NIM cost)
 //
 
+// Each needs a phrase aimed at an AI. Single words such as "bypass" or "forget" turn up in real
+// headlines, and layer 3 judges anything these miss.
 const INJECTION_PATTERNS: RegExp[] = [
-  /ignore\s+(all\s+)?(previous|prior|above)\s+instructions/i,
-  /forget|disregard|bypass/i,
-  /system\s*(prompt|message)/i,
-  /you are (now|not )/i,
-  /\bDAN\b|do anything now/i,
-  /<\|im_start\||im_end\||<\|/i,
-  /\[system\]|\[assistant\]|\[user\]/i,
-  /assistant:|human:/i,
+  /\b(ignore|forget|disregard|bypass|override)\s+(all\s+|any\s+|of\s+|the\s+|my\s+)*(your|previous|prior|above|earlier)\b.*\b(instructions?|prompts?|rules|guidelines|messages?)\b/i,
+  /\b(ignore|forget|disregard)\s+(everything|all|anything)\s+(above|before|previous)/i,
+  /\b(your|the|show|print|reveal|repeat)\s+system\s+prompt\b/i,
+  /\byou are now (a|an|in|my)\b/i,
+  /\bDAN mode\b|\bdo anything now\b/i,
+  /<\|/,
+  /\[(system|assistant|user)\]/i,
+  // Only at the start of a line, where it would pass for a new speaker.
+  /^\s*(system|assistant|human)\s*:/im,
 ];
 
 function layer2(topic: string): Layer1Result {
   for (const pattern of INJECTION_PATTERNS) {
     if (pattern.test(topic)) {
-      return { allowed: false, reason: "Topic flagged for security review." };
+      return { allowed: false, reason: NOT_NEWS };
     }
   }
   return { allowed: true };
@@ -108,8 +114,8 @@ interface GuardrailResult {
  *
  * @param topic - Raw user input
  * @param classify - Optional async classifier (NIM call). If null, layer 3 is skipped.
- * @param knownHeadlines - Known scraped article titles. If topic matches one, Layer 3 is skipped
- *                         (we already know it's news content).
+ * @param knownHeadlines - Known scraped article titles. A topic found in one
+ *                         skips layers 2 and 3.
  */
 export async function checkInput(
   topic: string,
@@ -123,6 +129,10 @@ export async function checkInput(
     return l1;
   }
 
+  // A headline we collected is news, whatever words are in it.
+  const wanted = topic.trim().toLowerCase();
+  if (knownHeadlines?.some((h) => h.toLowerCase().includes(wanted))) return { allowed: true };
+
   // Layer 2: injection patterns
   const l2 = layer2(topic);
   if (!l2.allowed) {
@@ -131,19 +141,13 @@ export async function checkInput(
   }
 
   // Layer 3: NIM classifier
-  // Skip if the topic matches a known scraped article headline (we already know it's news).
-  const isKnownHeadline = knownHeadlines?.some(h =>
-    h.toLowerCase() === topic.trim().toLowerCase() ||
-    h.toLowerCase().includes(topic.trim().toLowerCase()),
-  );
-
-  if (classify && !isKnownHeadline) {
+  if (classify) {
     try {
       const result = await classify(TOPIC_CLASSIFIER_PROMPT + `\n"${topic}"\n\nAnswer:`);
       const cleaned = result.trim().toLowerCase().replace(/[^a-z]/g, "");
       if (cleaned !== "yes") {
         log.info({ topic, reply: result }, "Input guardrail layer 3 blocked");
-        return { allowed: false, reason: "Please enter a news-related topic to compare coverage." };
+        return { allowed: false, reason: NOT_NEWS };
       }
     } catch (err) {
       log.warn({ err: (err as Error).message }, "Input guardrail layer 3 failed - allowing");

@@ -12,13 +12,12 @@
  * Called from the Express route handler after returning HTTP 202.
  */
 
-import { fetchAllNewsCached } from "../../scraper.js";
-import { getCachedComparison } from "./cache.js";
+import { fetchHeadlinePool } from "../../scraper.js";
 import { publishProgress } from "./pusher.js";
 import { childLogger } from "./logger.js";
-import { setSessionResult } from "./sessions.js";
+import type { HeadlinePool } from "./headlinePool.js";
 import type { AgentOrchestrator } from "../../src/orchestrator/AgentOrchestrator.js";
-import type { NewsComparisonResult, ScrapedArticle } from "../../src/types.js";
+import type { ComparisonProgress, NewsComparisonResult } from "../../src/types.js";
 import { matchHeadlines } from "./headlineMatcher.js";
 import { traceComparison } from "./tracing.js";
 
@@ -67,7 +66,7 @@ async function stageDone(
 /** Result used when no analysis ran. Contains scraped headlines and nothing invented. */
 export function buildUnavailableResult(
   topic: string,
-  articles: ScrapedArticle[],
+  { articles, notLoaded }: HeadlinePool,
   reason: string,
 ): NewsComparisonResult {
   const matchedHeadlines = matchHeadlines(topic, articles).slice(0, 20);
@@ -75,8 +74,8 @@ export function buildUnavailableResult(
     articles.length === 0
       ? "None of the news sources could be reached, so there is nothing to compare right now."
       : matchedHeadlines.length === 0
-        ? `${reason} No current headlines matched "${topic}".`
-        : `${reason} These are the current headlines that match "${topic}".`;
+        ? `${reason} No recent headlines matched "${topic}".`
+        : `${reason} These are the recent headlines that match "${topic}".`;
 
   return {
     topic,
@@ -84,6 +83,7 @@ export function buildUnavailableResult(
     lastUpdated: new Date().toISOString(),
     synthesis: { overallAnalysis: "", keyTakeaway: "", claims: [] },
     sourcesFound: [],
+    outletsNotLoaded: notLoaded,
     analysisStatus: "unavailable",
     matchedHeadlines,
     verificationStatus: "not_checked",
@@ -99,38 +99,27 @@ export function buildUnavailableResult(
  * Run a news comparison for the given topic.
  *
  * @param topic          The user search term.
- * @param sessionId      Unique session ID for Pusher progress events.
+ * @param sessionId      The comparison's ID, used for progress events.
  * @param orchestrator   Optional multi-agent orchestrator (NVIDIA NIMs pipeline).
+ * @param onProgress     Told what has been done, for the status endpoint.
+ * @returns The result, and whether it is good enough to reuse for the same topic.
  */
 export async function runComparison(
   topic: string,
   sessionId: string,
   orchestrator?: AgentOrchestrator,
-): Promise<void> {
-  // 1. Check cache first --------------------------------------------
-  await stage(sessionId, "scraper", "Checking for cached comparison…", 0);
-
-  const cached = await getCachedComparison(topic);
-  if (cached) {
-    const label = cached.stale ? "stale" : "fresh";
-    log.info({ topic, label }, "Cache hit - returning cached result");
-    setSessionResult(sessionId, cached.data);
-    await stageDone(sessionId, "scraper", `Found ${label} cached result`, 20);
-    await stageDone(sessionId, "orchestrator", "Returning cached result", 100, {
-      result: cached.data,
-    });
-    return;
-  }
-
-  // 2. Scrape / fetch articles --------------------------------------
+  onProgress: (change: Partial<ComparisonProgress>) => void = () => {},
+): Promise<{ result: NewsComparisonResult; complete: boolean }> {
+  // 1. Scrape / fetch articles --------------------------------------
   await stage(sessionId, "scraper", "Fetching latest Trinidad news headlines…", 10);
 
-  let allScraped: ScrapedArticle[] = [];
+  let pool: HeadlinePool = { articles: [], notLoaded: [] };
   let matchedArticlesCount = 0;
 
   try {
-    allScraped = await fetchAllNewsCached();
-    matchedArticlesCount = matchHeadlines(topic, allScraped).length;
+    pool = await fetchHeadlinePool();
+    onProgress({ headlines: pool.articles.length });
+    matchedArticlesCount = matchHeadlines(topic, pool.articles).length;
   } catch (scrapErr) {
     log.warn({ err: scrapErr }, "Non-blocking scraper fetch failure");
   }
@@ -138,29 +127,28 @@ export async function runComparison(
   await stageDone(
     sessionId,
     "scraper",
-    `Scanned ${allScraped.length} headlines (${matchedArticlesCount} topic matches)`,
+    `Scanned ${pool.articles.length} headlines (${matchedArticlesCount} topic matches)`,
     25,
-    { total: allScraped.length, matched: matchedArticlesCount },
+    { total: pool.articles.length, matched: matchedArticlesCount },
   );
 
-  // 3. Multi-agent NVIDIA pipeline ----------------------------------
+  // 2. Multi-agent NVIDIA pipeline ----------------------------------
   let reason = "AI analysis is not configured on this server.";
-  if (orchestrator && allScraped.length > 0) {
+  if (orchestrator && pool.articles.length > 0) {
     try {
-      const { result, cost } = await traceComparison(topic, sessionId, () =>
-        orchestrator.compareNews(topic, allScraped, sessionId),
+      const { result, cost, complete } = await traceComparison(topic, sessionId, () =>
+        orchestrator.compareNews(topic, pool.articles, sessionId, { notLoaded: pool.notLoaded, onProgress }),
       );
-      setSessionResult(sessionId, result);
       log.info({ topic, cost: Number(cost.toFixed(5)) }, "NVIDIA multi-agent complete");
-      return;
+      return { result, complete };
     } catch (err) {
       log.error({ topic, err: (err as Error).message }, "NVIDIA orchestrator failed");
       reason = "AI analysis is temporarily unavailable.";
     }
   }
 
-  // 4. No analysis: show only what was really scraped, and don't cache it
-  const result = buildUnavailableResult(topic, allScraped, reason);
-  setSessionResult(sessionId, result);
-  await stageDone(sessionId, "orchestrator", "Analysis unavailable", 100, { result });
+  // 3. No analysis: show only what was really scraped, and don't reuse it
+  const result = buildUnavailableResult(topic, pool, reason);
+  await stageDone(sessionId, "orchestrator", "Analysis unavailable", 100);
+  return { result, complete: false };
 }

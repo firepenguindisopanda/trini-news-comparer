@@ -1,6 +1,4 @@
-/**
- * Keyword matching used to list real headlines when AI analysis is unavailable.
- */
+/** Matching headlines by their words, with no AI. */
 
 import type { ScrapedArticle } from "../../src/types.js";
 
@@ -28,6 +26,13 @@ export function balanceBySource(articles: ScrapedArticle[], limit: number): Scra
     for (const queue of queues) if (queue[i] && picked.length < limit) picked.push(queue[i]);
   }
   return picked;
+}
+
+/** Do two headlines share most of their words? Finds the same story, or the same article in two outlets. */
+export function similarTitles(a: string, b: string): boolean {
+  const [first, second] = [keywords(a), keywords(b)];
+  const common = [...first].filter((word) => second.has(word)).length;
+  return common >= 2 && common / Math.min(first.size, second.size) >= 0.6;
 }
 
 /** Headlines sharing at least two keywords with the topic (or its only one). */

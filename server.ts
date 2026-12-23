@@ -1,19 +1,25 @@
 import express from "express";
+import compression from "compression";
 import path from "path";
 import dotenv from "dotenv";
 import crypto from "crypto";
 import pinoHttp from "pino-http";
 import { createServer as createViteServer } from "vite";
-import { fetchAllNewsCached, refreshAllNews } from "./scraper.js";
-import { cacheHealth } from "./server/services/cache.js";
+import { fetchHeadlinePool, fetchNewsSnapshot, refreshAllNews } from "./scraper.js";
+import { cacheHealth, getClient, getRecentComparisonId, normaliseTopic, setRecentComparisonId, TTL } from "./server/services/cache.js";
 import { rateLimiter } from "./server/middleware/rateLimiter.js";
 import { runComparison } from "./server/services/comparisonRunner.js";
 import { AgentOrchestrator } from "./src/orchestrator/AgentOrchestrator.js";
 import { resolveModels } from "./src/orchestrator/models.js";
 import { createNimClassifier } from "./server/services/nimClassifier.js";
 import { balanceBySource } from "./server/services/headlineMatcher.js";
+import { buildPool } from "./server/services/headlinePool.js";
+import { groupStories } from "./server/services/storyGroups.js";
 import logger, { childLogger } from "./server/services/logger.js";
-import { getSession, setSession, setSessionStatus } from "./server/services/sessions.js";
+import { ComparisonStore, START } from "./server/services/comparisonStore.js";
+import { requireAdmin } from "./server/middleware/requireAdmin.js";
+import { RERUN_AFTER_MS } from "./src/lib/comparisonRules.js";
+import { OUTLETS } from "./src/lib/outlets.js";
 import { checkInput } from "./server/services/inputGuardrail.js";
 import { getOrGenerateBrief, generateBrief } from "./server/services/briefComposer.js";
 
@@ -39,12 +45,15 @@ if (orchestrator) {
   log.info({ models: orchestrator.getModels() }, "NVIDIA orchestrator initialised");
 }
 
+const comparisons = new ComparisonStore(getClient());
+
 // Input guardrail classifier (layer 3: NIM topic check)
 const inputClassifier = nvidiaApiKey
   ? createNimClassifier(nvidiaApiKey, resolveModels(process.env).guardrailModel)
   : undefined;
 
 // Regular Express middleware
+app.use(compression());
 app.use(express.json());
 
 // Request logging via pino-http
@@ -56,6 +65,19 @@ app.use(
     },
   }),
 );
+
+// Comparisons can repeat allegations about real people, so keep them out of search engines.
+app.use((req, res, next) => {
+  if (/\/c\/[^/]+\/?$/.test(req.path)) res.setHeader("X-Robots-Tag", "noindex");
+  next();
+});
+
+// These pages are mostly headlines, so have the browser fetch them alongside the script instead of after it.
+// The address is relative, so it also works under a sub-path. It must match fetchHeadlines in src/lib/api.ts.
+app.get(["/", "/headlines"], (_req, res, next) => {
+  res.setHeader("Link", '<api/news/latest>; rel="preload"; as="fetch"; crossorigin="anonymous"');
+  next();
+});
 
 // General health check -------------------------------------------------
 app.get("/api/health", async (_req, res) => {
@@ -75,12 +97,17 @@ app.get("/api/cache/health", async (_req, res) => {
   res.json(health);
 });
 
+/** Stories on the Today page. */
+const MAX_STORIES = 8;
+
 // Latest scraped articles (cached) -----------------------------------
 app.get("/api/news/latest", rateLimiter({ max: 30, windowSec: 60, prefix: "rate:news" }), async (req, res) => {
   const force = req.query.force === "true";
 
   try {
-    const allArticles = force ? await refreshAllNews() : await fetchAllNewsCached();
+    const { articles: allArticles, checkedAt } = force ? await refreshAllNews() : await fetchNewsSnapshot();
+
+    const pool = await buildPool(allArticles);
 
     // Tell the client whether this is cached data
     res.setHeader("X-Cache", force ? "MISS" : "HIT");
@@ -88,7 +115,10 @@ app.get("/api/news/latest", rateLimiter({ max: 30, windowSec: 60, prefix: "rate:
     res.json({
       count: allArticles.length,
       articles: balanceBySource(allArticles, 60),
+      stories: groupStories(pool.articles).slice(0, MAX_STORIES),
       cached: !force,
+      checkedAt,
+      outlets: { expected: OUTLETS.filter((o) => !o.closed).length, notLoaded: pool.notLoaded },
     });
   } catch (error: any) {
     log.error({ err: error }, "Error fetching latest scraped news");
@@ -112,8 +142,7 @@ app.post(
     // Fetch cached articles to check if the topic matches a known headline
     let knownHeadlines: string[] = [];
     try {
-      const allArticles = await fetchAllNewsCached();
-      knownHeadlines = allArticles.map((a: { title: string }) => a.title);
+      knownHeadlines = (await fetchHeadlinePool()).articles.map((a) => a.title);
     } catch {
       // Non-blocking - headlines from the feed just won't auto-pass Layer 3
     }
@@ -121,61 +150,95 @@ app.post(
     // Input guardrail (3 layers: structural -> regex -> NIM classifier)
     const guardrailResult = await checkInput(topic, inputClassifier, knownHeadlines);
     if (!guardrailResult.allowed) {
-      const sessionId = crypto.randomUUID();
-      setSession(sessionId, { topic, status: "rejected", createdAt: Date.now() });
-      res.status(202).json({
-        sessionId,
-        status: "rejected",
-        message: guardrailResult.reason,
-      });
+      res.status(202).json({ status: "rejected", message: guardrailResult.reason });
       return;
     }
 
-    // Generate a unique session ID for Pusher progress events
+    // Send the reader to a recent comparison of the same topic, if there is one.
+    // Asking for a rerun only skips results that are old enough to have changed.
+    const maxAge = req.body.rerun === true ? RERUN_AFTER_MS : TTL.COMPARISON * 1000;
+    const recentId = await findRecentComparison(topic, maxAge);
+    if (recentId) {
+      res.status(202).json({ sessionId: recentId, status: "completed" });
+      return;
+    }
+
     const sessionId = crypto.randomUUID();
+    await comparisons.create(sessionId, topic);
 
-    // Track the session in memory (for polling fallback)
-    setSession(sessionId, { topic, status: "queued", createdAt: Date.now() });
-
-    // Fire-and-forget the comparison in the background.
-    // The frontend receives the sessionId and subscribes to Pusher.
-    runComparison(topic, sessionId, orchestrator)
-      .then(() => {
-        setSessionStatus(sessionId, "completed");
+    // Runs in the background. The page follows it through the status endpoint.
+    runComparison(topic, sessionId, orchestrator, (change) => comparisons.progress(sessionId, change))
+      .then(async ({ result, complete }) => {
+        await comparisons.finish(sessionId, result);
+        if (complete) await setRecentComparisonId(topic, sessionId);
       })
-      .catch((err) => {
-        setSessionStatus(sessionId, "failed");
+      .catch(async (err) => {
         log.error({ err, topic }, "Background comparison runner failed");
+        await comparisons.fail(sessionId);
       });
 
-    // Return 202 Accepted immediately with the sessionId
-    res.status(202).json({
-      sessionId,
-      status: "queued",
-      message: "Comparison started. Subscribe to Pusher channel for progress.",
-    });
+    res.status(202).json({ sessionId, status: "queued" });
   },
 );
 
-// Polling fallback (when Pusher is not available) ----------------------
+async function findRecentComparison(topic: string, maxAgeMs: number): Promise<string | null> {
+  const id = await getRecentComparisonId(topic, maxAgeMs);
+  if (!id) return null;
+  try {
+    // It may have been deleted, or belong to another topic with the same hash.
+    const record = await comparisons.get(id);
+    return record?.status === "completed" && sameTopic(record.topic, topic) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+const sameTopic = (a: string, b: string) => normaliseTopic(a) === normaliseTopic(b);
+
+// One comparison: still running, or finished within the last 30 days -------
 app.get("/api/news/compare/status/:sessionId", async (req, res) => {
   const { sessionId } = req.params;
-  const session = getSession(sessionId);
+  res.setHeader("Cache-Control", "no-store");
 
-  if (!session) {
-    res.status(404).json({ error: "Session not found" });
-    return;
+  try {
+    const record = await comparisons.get(sessionId);
+    if (!record) {
+      res.status(404).json({ error: "Comparison not found" });
+      return;
+    }
+    res.json({
+      sessionId,
+      topic: record.topic,
+      status: record.status,
+      elapsed: Date.now() - record.createdAt,
+      expiresAt: record.expiresAt,
+      progress: record.progress ?? START,
+      result: record.result,
+    });
+  } catch (err) {
+    // Not a 404: the comparison may well exist.
+    log.error({ err: (err as Error).message }, "Could not look up a comparison");
+    res.status(503).json({ error: "Comparisons are temporarily unavailable" });
   }
-
-  // Return status + result (if completed)
-  res.json({
-    sessionId,
-    topic: session.topic,
-    status: session.status,
-    elapsed: Date.now() - session.createdAt,
-    result: session.result || null,
-  });
 });
+
+// Admin: delete a comparison before its 30 days are up (gated by ADMIN_KEY)
+app.delete(
+  "/api/admin/comparisons/:sessionId",
+  rateLimiter({ max: 10, windowSec: 60, prefix: "rate:admin-delete" }),
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const existed = await comparisons.remove(req.params.sessionId);
+      log.info({ sessionId: req.params.sessionId, existed }, "Admin comparison delete");
+      if (existed) res.status(204).end();
+      else res.status(404).json({ error: "Comparison not found" });
+    } catch (err) {
+      log.error({ err: (err as Error).message }, "Could not delete a comparison");
+      res.status(503).json({ error: "Could not confirm the delete. Try again." });
+    }
+  },
+);
 
 // Daily brief -----------------------------------------------
 app.get("/api/brief/latest", rateLimiter({ max: 10, windowSec: 60, prefix: "rate:brief" }), async (_req, res) => {
@@ -193,37 +256,11 @@ app.get("/api/brief/latest", rateLimiter({ max: 10, windowSec: 60, prefix: "rate
 });
 
 // Admin: force brief refresh (gated by ADMIN_KEY)
-app.post("/api/admin/brief/refresh", rateLimiter({ max: 3, windowSec: 60, prefix: "rate:admin-brief" }), async (req, res) => {
-  const adminKey = process.env.ADMIN_KEY;
-  if (!adminKey || req.headers.authorization !== `Bearer ${adminKey}`) {
-    res.status(401).json({ error: "Unauthorized" });
-    return;
-  }
-
-  try {
-    const sessionId = crypto.randomUUID();
-    setSession(sessionId, { topic: "brief-refresh", status: "queued", createdAt: Date.now() });
-
-    // Fire-and-forget brief generation
-    generateBrief(inputClassifier)
-      .then((brief) => {
-        setSessionStatus(sessionId, "completed");
-        log.info({ stories: brief.topStories.length }, "Admin brief refresh complete");
-      })
-      .catch((err) => {
-        setSessionStatus(sessionId, "failed");
-        log.error({ err }, "Admin brief refresh failed");
-      });
-
-    res.status(202).json({
-      sessionId,
-      status: "queued",
-      message: "Brief refresh started.",
-    });
-  } catch (error: any) {
-    log.error({ err: error }, "Failed to trigger brief refresh");
-    res.status(500).json({ error: "Failed to trigger brief refresh." });
-  }
+app.post("/api/admin/brief/refresh", rateLimiter({ max: 3, windowSec: 60, prefix: "rate:admin-brief" }), requireAdmin, (_req, res) => {
+  generateBrief(inputClassifier)
+    .then((brief) => log.info({ stories: brief.topStories.length }, "Admin brief refresh complete"))
+    .catch((err) => log.error({ err }, "Admin brief refresh failed"));
+  res.status(202).json({ status: "queued", message: "Brief refresh started. The outcome is in the server log." });
 });
 
 // Configure Vite middleware for development or Static Asset serving for production

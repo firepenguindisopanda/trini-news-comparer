@@ -8,6 +8,7 @@ import type { ReadArticle } from "../../server/services/articleReader.js";
 import type { ComparisonClaim, EvidencePoint } from "../types.js";
 
 const MAX_ARTICLE_CHARS = 4_000;
+const MAX_PASSAGE_CHARS = 800;
 const MIN_QUOTE_WORDS = 3;
 const MAX_QUOTE_WORDS = 25;
 
@@ -29,8 +30,20 @@ export interface RawFinding {
   quote?: unknown;
 }
 
-/** Number each headline and paragraph: E1, E2, ... */
-export function buildPassages(articles: ReadArticle[]): Passage[] {
+/** Some feeds put a whole article in one paragraph, so break long ones between sentences. */
+function splitLong(paragraph: string): string[] {
+  if (paragraph.length <= MAX_PASSAGE_CHARS) return [paragraph];
+  const parts: string[] = [];
+  for (const sentence of splitSentences(paragraph)) {
+    const last = parts.at(-1);
+    if (last && last.length + sentence.length < MAX_PASSAGE_CHARS) parts[parts.length - 1] = `${last} ${sentence}`;
+    else parts.push(sentence);
+  }
+  return parts;
+}
+
+/** Number each headline and paragraph: E1, E2, ... Long articles are cut off at `maxChars`. */
+export function buildPassages(articles: ReadArticle[], maxChars = MAX_ARTICLE_CHARS): Passage[] {
   const passages: Passage[] = [];
   const add = (article: ReadArticle, kind: Passage["kind"], text: string) =>
     passages.push({
@@ -41,23 +54,13 @@ export function buildPassages(articles: ReadArticle[]): Passage[] {
   for (const article of articles) {
     add(article, "headline", article.title);
     let used = 0;
-    for (const paragraph of article.paragraphs) {
-      if (used + paragraph.length > MAX_ARTICLE_CHARS) break;
+    for (const paragraph of article.paragraphs.flatMap(splitLong)) {
+      if (used + paragraph.length > maxChars) break;
       used += paragraph.length;
       add(article, "text", paragraph);
     }
   }
   return passages;
-}
-
-/**
- * Passages an outlet could fairly be said to have left out: text from other
- * outlets, published no later than this outlet's own latest article.
- */
-export function omissionCandidates(passages: Passage[], source: string): Passage[] {
-  const latest = Math.max(...passages.filter((p) => p.source === source).map((p) => Date.parse(p.published)));
-  // An unknown date gives NaN, which fails the comparison, so nothing is claimed.
-  return passages.filter((p) => p.source !== source && p.kind === "text" && Date.parse(p.published) <= latest);
 }
 
 /** Passages as sent to the AI, without URLs it has no use for. */
@@ -92,7 +95,7 @@ export function checkFindings(raw: unknown, allowed: Passage[]): EvidencePoint[]
     const passage = byId.get(String(finding?.passageId));
     if (!passage || typeof finding.text !== "string" || typeof finding.quote !== "string") return [];
     const quote = findQuote(finding.quote, passage.text);
-    if (!finding.text.trim() || !quote) return [];
+    if (!finding.text.trim() || !quote || claimsAbsence(finding.text)) return [];
     return [{
       text: finding.text.trim(), quote,
       sourceName: passage.source, articleUrl: passage.articleUrl, articleTitle: passage.articleTitle,
@@ -108,8 +111,56 @@ const OUTLET_NAMES: Record<string, RegExp> = {
   "Wired868": /\bWired868\b/,
   "Newsday": /\bNewsday\b/,
 };
+export const namesOutlet = (text: string): boolean => Object.values(OUTLET_NAMES).some((name) => name.test(text));
+
 /** Wording that speaks for a group of outlets without naming them. */
 const GROUP = /\b(?:all|both|every|each|other|two|three|four|five|six|the|most|several)\s+(?:of the\s+)?(?:\w+\s+)?(?:outlets?|newsrooms?|sources|publications)\b/i;
+
+const OUTLET = String.raw`(?:Express|Guardian|CNC3|TTT|Wired868|Newsday|outlet|newspaper|broadcaster)(?: News)?(?:['\u2019]s)?(?: (?:articles?|reports?|coverage|story))?`;
+/**
+ * Says an outlet left something out. We only read a few of its articles, so we
+ * can't know that. Must be about the outlet: "the Guardian reports police did
+ * not respond" is fine.
+ */
+const ABSENCE = new RegExp([
+  String.raw`\b${OUTLET}(?: (?:both|also|still|simply))? (?:${[
+    String.raw`(?:do|does|did|has|have|had|is|are|was|were)(?:n['\u2019]t| not)\b`,
+    String.raw`(?:makes?|made|gives?|gave|offers?|offered|contains?|contained|carr(?:y|ies|ied)|has|have) no\b`,
+    String.raw`\w+ nothing (?:about|on|of)\b`,
+    String.raw`(?:reports?|reported|mentions?|mentioned|covers?|covered|focus(?:es|ed)?(?: on)?|gives?|gave|provides?|provided|offers?|offered|has|had|carr(?:y|ies|ied)|publish(?:es|ed)?|contains?|contained|includes?|included) (?:only|solely|just|merely)\b`,
+    String.raw`(?:only|never|alone|omits?|omitted|ignores?|ignored|excludes?|excluded|lacks?|lacked)\b`,
+    String.raw`(?:leaves?|left) out\b`,
+    String.raw`fail(?:s|ed)? to\b`,
+  ].join("|")})`,
+  String.raw`\b(?:only|unlike|neither)(?: the)?(?: Trinidad)? ${OUTLET}`,
+  String.raw`\b(?:absent|missing|omitted|not (?:mentioned|reported|covered|included|found|present|featured|seen)) (?:from|by|in)(?: the)?(?: Trinidad)? ${OUTLET}`,
+  String.raw`\b${OUTLET} [^,;]*\b(?:solely|exclusively)\b`,
+  String.raw`\bwithout (?:mentioning|reporting|noting|quoting|naming|citing)\b`,
+].join("|"), "i");
+
+export const claimsAbsence = (text: string): boolean => ABSENCE.test(text);
+
+const CONTRAST = String.raw`(?:while|whereas|but|though|although)`;
+
+/**
+ * Cut the clause that says an outlet left something out and keep the reported
+ * fact, or return null if nothing safe is left. Dropping the whole claim could
+ * lose something as important as a denial.
+ */
+export function withoutAbsence(text: string): string | null {
+  if (!claimsAbsence(text)) return text;
+  const leading = text.match(new RegExp(`^${CONTRAST}\\s.+?,\\s+(?=(?:the\\s+)?(?:Trinidad\\s+)?${OUTLET})(.+)$`, "i"));
+  const kept = leading ? leading[1] : text.split(new RegExp(`[,;]?\\s+${CONTRAST}\\s+`, "i"))[0];
+  if (kept === text || claimsAbsence(kept)) return null;
+  return kept[0].toUpperCase() + kept.slice(1).replace(/[.,;\s]+$/, "") + ".";
+}
+
+/** "TTT names X, while the Guardian names X" is not a difference. */
+function saysTheSameTwice(text: string): boolean {
+  const sides = text.split(/,?\s+(?:while|whereas)\s+/i).map((side) =>
+    normalise(side).replace(new RegExp(`(?:the )?(?:trinidad )?${OUTLET}`, "gi"), "").replace(/grammes/g, "grams").replace(/[^a-z0-9 ]/g, "").trim());
+  return sides.length === 2 && sides[0] === sides[1];
+}
 
 export interface RawClaim {
   text?: unknown;
@@ -123,11 +174,12 @@ export interface RawClaim {
 export function checkClaims(raw: unknown, passages: Passage[]): ComparisonClaim[] {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((claim: RawClaim) => {
-    const text = typeof claim?.text === "string" ? claim.text.trim() : "";
-    if (!text || GROUP.test(text) || !Array.isArray(claim.citations)) return [];
-    const evidence = checkFindings(claim.citations.map((citation) => ({ ...citation, text })), passages);
-    const quoted = new Set(evidence.map((e) => e.sourceName));
+    const text = withoutAbsence(typeof claim?.text === "string" ? claim.text.trim() : "");
+    if (!text || GROUP.test(text) || saysTheSameTwice(text) || !Array.isArray(claim.citations)) return [];
     const named = Object.keys(OUTLET_NAMES).filter((outlet) => OUTLET_NAMES[outlet].test(text));
+    const evidence = checkFindings(claim.citations.map((citation) => ({ ...citation, text })), passages)
+      .filter((e) => named.includes(e.sourceName));
+    const quoted = new Set(evidence.map((e) => e.sourceName));
     return named.length > 0 && named.every((outlet) => quoted.has(outlet)) ? [{ text, evidence }] : [];
   });
 }

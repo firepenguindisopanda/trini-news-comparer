@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("./cache.js", () => ({ cacheGet: async () => null, cacheSet: async () => {} }));
+vi.mock("./cache.js", () => ({ cacheGet: async () => null, cacheSet: async () => {}, getClient: () => null }));
 import { readArticles, saveFeedTexts } from "./articleReader";
 
 const fetchMock = vi.fn();
@@ -30,8 +30,10 @@ it("never fetches Express articles", async () => {
 });
 
 it("uses text from CNC3's feed without fetching the page", async () => {
-  await saveFeedTexts("CNC3 News", { "https://www.cnc3.co.tt/a/": { paragraphs: ["Body"], basis: "article" } });
-  const [read] = await readArticles([article("CNC3 News", "https://www.cnc3.co.tt/a/")]);
+  await saveFeedTexts({ "https://www.cnc3.co.tt/a/": { paragraphs: ["Body"], basis: "article" } });
+  const onRead = vi.fn();
+  const [read] = await readArticles([article("CNC3 News", "https://www.cnc3.co.tt/a/")], onRead);
+  expect(onRead).toHaveBeenCalledWith(read);
   expect(read).toMatchObject({ basis: "article", paragraphs: ["Body"] });
   expect(fetchMock).not.toHaveBeenCalled();
 });

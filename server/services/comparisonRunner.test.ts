@@ -1,15 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { fetchAllNewsCached, publishProgress } = vi.hoisted(() => ({
-  fetchAllNewsCached: vi.fn(), publishProgress: vi.fn(),
+const { fetchHeadlinePool, publishProgress } = vi.hoisted(() => ({
+  fetchHeadlinePool: vi.fn(), publishProgress: vi.fn(),
 }));
-vi.mock("../../scraper.js", () => ({ fetchAllNewsCached }));
+vi.mock("../../scraper.js", () => ({ fetchHeadlinePool }));
 vi.mock("./pusher.js", () => ({ publishProgress }));
-vi.mock("./cache.js", () => ({ getCachedComparison: async () => null }));
 
 import { runComparison } from "./comparisonRunner";
-import { getSession, setSession } from "./sessions";
-import type { NewsComparisonResult } from "../../src/types";
 
 const articles = [
   { title: "WASA water supply cut in Chaguanas", link: "https://e/1", pubDate: "", source: "Trinidad Express" },
@@ -17,13 +14,13 @@ const articles = [
 ];
 
 async function run(topic: string, orchestrator?: unknown) {
-  setSession("s", { topic, status: "queued", createdAt: 0 });
-  await runComparison(topic, "s", orchestrator as never);
-  return getSession("s")!.result as NewsComparisonResult;
+  const { result, complete } = await runComparison(topic, "s", orchestrator as never);
+  expect(complete).toBe(false);
+  return result;
 }
 
 describe("runComparison without analysis", () => {
-  beforeEach(() => { fetchAllNewsCached.mockResolvedValue(articles); });
+  beforeEach(() => { fetchHeadlinePool.mockResolvedValue({ articles, notLoaded: ["TTT News"] }); });
 
   it("invents nothing for a topic nobody covered", async () => {
     const result = await run("purple elephants landing in Chaguanas");
@@ -37,10 +34,11 @@ describe("runComparison without analysis", () => {
     const result = await run("WASA water supply", { compareNews: async () => { throw new Error("410"); } });
     expect(result.analysisStatus).toBe("unavailable");
     expect(result.matchedHeadlines).toEqual([articles[0]]);
+    expect(result.outletsNotLoaded).toEqual(["TTT News"]);
   });
 
   it("says so when no source could be reached", async () => {
-    fetchAllNewsCached.mockResolvedValue([]);
+    fetchHeadlinePool.mockResolvedValue({ articles: [], notLoaded: [] });
     expect((await run("WASA water supply")).summary).toContain("None of the news sources could be reached");
   });
 });

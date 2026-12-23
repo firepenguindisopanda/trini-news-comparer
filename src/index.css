@@ -1,14 +1,57 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,300..900;1,300..900&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&family=Cabinet+Grotesk:wght@800&display=swap');
+@import "@fontsource-variable/schibsted-grotesk/wght.css";
+@import "@fontsource-variable/newsreader/wght.css";
 @import "tailwindcss";
 
+/* Tokens from docs/UX-SPEC.md, section 5. */
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "Schibsted Grotesk Variable", system-ui, sans-serif;
+  /* Only for words an outlet wrote. */
+  --font-outlet: "Newsreader Variable", Georgia, serif;
+  --color-ink: #141414;
+  --color-paper: #ffffff;
+  --color-field: #f1f1ef;
+  --color-line: #d8d6d2;
+  --color-muted: #595652;
+  --color-action: #c8102e;
+  --color-action-dark: #a30d25;
+  /* Only for quoted evidence. */
+  --color-marker: #ffe37a;
 }
 
-body {
-  background-color: #fcfcfd;
-  color: #111827;
-  font-family: var(--font-sans);
-}
+@layer base {
+  /* Keeps focused items clear of the phone menu. */
+  html {
+    scroll-padding-bottom: 5rem;
+  }
 
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    line-height: 1.5;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--color-action);
+    outline-offset: 2px;
+  }
+
+  /* Focused by script on page change, so a ring here would only be noise. */
+  main:focus {
+    outline: none;
+  }
+
+  button:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+}

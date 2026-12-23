@@ -7,9 +7,11 @@ import {
   getCachedAllArticles,
   setCachedAllArticles,
   invalidateArticleCaches,
+  type NewsSnapshot,
 } from "./server/services/cache.js";
 import { childLogger } from "./server/services/logger.js";
 import { cleanText, htmlToParagraphs, saveFeedTexts, type StoredText } from "./server/services/articleReader.js";
+import { buildPool, keepHeadlines, type HeadlinePool } from "./server/services/headlinePool.js";
 import { noteVisit, USER_AGENT } from "./server/services/politeness.js";
 
 const log = childLogger({ module: "scraper" });
@@ -24,7 +26,7 @@ export interface ScrapedArticle {
 const parser = new Parser({ timeout: 5000, headers: { "User-Agent": USER_AGENT } });
 
 /** Longest any single source may hold up a scrape. */
-const SOURCE_TIMEOUT_MS = 12_000;
+const SOURCE_TIMEOUT_MS = 18_000;
 
 /** Resolve to an empty list if a source takes too long, so one site can't stall the rest. */
 export async function withSourceTimeout(
@@ -47,7 +49,10 @@ export async function withSourceTimeout(
 }
 
 const axiosInstance = axios.create({
-  timeout: 10000,
+  // TTT's feed can take 10 seconds.
+  timeout: 16_000,
+  // Far above any real page. Stops a broken or hostile one from tying up the server.
+  maxContentLength: 5_000_000,
   headers: {
     "User-Agent": USER_AGENT,
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -89,12 +94,12 @@ async function fetchFeedArticles(url: string, source: string): Promise<ScrapedAr
   const items = await fetchRssFeed(url);
   const texts: Record<string, StoredText> = {};
   for (const item of items) {
-    const full = htmlToParagraphs(item.html, "p").filter((p) => !/^The post .* appeared first on/.test(p));
-    const excerpt = cleanText(item.excerpt.split(/The post .* appeared first on/)[0]);
+    const full = htmlToParagraphs(item.html, "p").filter((p) => !/^The post .* (?:appeared first|first appeared) on/.test(p));
+    const excerpt = cleanText(item.excerpt.split(/The post .* (?:appeared first|first appeared) on/)[0]);
     if (full.length > 0) texts[item.link] = { paragraphs: full, basis: "article" };
     else if (excerpt) texts[item.link] = { paragraphs: [excerpt], basis: "excerpt" };
   }
-  await saveFeedTexts(source, texts);
+  await saveFeedTexts(texts);
   return items.map(({ title, link, pubDate }) => ({ title: cleanText(title), link, pubDate, source }));
 }
 
@@ -168,7 +173,7 @@ export async function fetchGuardian(): Promise<ScrapedArticle[]> {
         
         let title = "";
         // Look for internal heading classes or tags
-        const headlineEl = $(el).find(".headline, .title, h1, h2, h3, h4");
+        const headlineEl = $(el).find(".headline, .textelement-headline, .title, h1, h2, h3, h4");
         if (headlineEl.length > 0) {
           title = $(headlineEl[0]).text().trim().replace(/\s+/g, " ");
         } else {
@@ -262,7 +267,7 @@ export async function fetchWired868(): Promise<ScrapedArticle[]> {
   return fetchFeedArticles("https://wired868.com/feed/", "Wired868");
 }
 
-// Aggregates all news from all sources in parallel
+// Aggregates all news from all sources in parallel, and keeps the headlines for later comparisons
 export async function fetchAllNews(): Promise<ScrapedArticle[]> {
   const [express, guardian, cnc3, ttt, wired868, newsday] = await Promise.all([
     withSourceTimeout("Trinidad Express", fetchExpress()),
@@ -273,7 +278,7 @@ export async function fetchAllNews(): Promise<ScrapedArticle[]> {
     withSourceTimeout("Newsday", fetchNewsday())
   ]);
 
-  return [
+  const articles = [
     ...express,
     ...guardian,
     ...cnc3,
@@ -281,6 +286,8 @@ export async function fetchAllNews(): Promise<ScrapedArticle[]> {
     ...wired868,
     ...newsday
   ];
+  await keepHeadlines(articles);
+  return articles;
 }
 
 //
@@ -295,20 +302,21 @@ export async function fetchAllNews(): Promise<ScrapedArticle[]> {
  *
  * Accepts an optional `force` flag to bypass the cache (e.g. user clicked refresh).
  */
-export async function fetchAllNewsCached(force = false): Promise<ScrapedArticle[]> {
+export async function fetchNewsSnapshot(force = false): Promise<NewsSnapshot> {
   if (!force) {
     const cached = await getCachedAllArticles();
     if (cached) {
       log.debug("Cache HIT for aggregated articles");
-      return cached as ScrapedArticle[];
+      return cached;
     }
   }
 
   log.info("Cache MISS - scraping live");
   const fresh = await fetchAllNews();
+  const snapshot: NewsSnapshot = { articles: fresh, checkedAt: new Date().toISOString() };
 
   // Seed the aggregated cache
-  await setCachedAllArticles(fresh);
+  await setCachedAllArticles(snapshot);
 
   // Also seed per‑source caches
   const bySource = new Map<string, ScrapedArticle[]>();
@@ -321,16 +329,26 @@ export async function fetchAllNewsCached(force = false): Promise<ScrapedArticle[
     await setCachedArticles(articles, source);
   }
 
-  return fresh;
+  return snapshot;
+}
+
+/** The articles alone, for callers that don't need to know when they were checked. */
+export async function fetchAllNewsCached(): Promise<ScrapedArticle[]> {
+  return (await fetchNewsSnapshot()).articles;
+}
+
+/** What comparisons search: the latest check plus the last two days. */
+export async function fetchHeadlinePool(): Promise<HeadlinePool> {
+  return buildPool(await fetchAllNewsCached());
 }
 
 /**
  * Force-refresh the cache by re-scraping all sources and re-seeding.
  * Useful for the manual "Recrawl" button in the UI.
  */
-export async function refreshAllNews(): Promise<ScrapedArticle[]> {
+export async function refreshAllNews(): Promise<NewsSnapshot> {
   await invalidateArticleCaches();
-  return fetchAllNewsCached(false); // will now miss and re-scrape
+  return fetchNewsSnapshot(); // will now miss and re-scrape
 }
 
 // Simple text-matching search to compare framing across headlines

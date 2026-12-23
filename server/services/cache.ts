@@ -12,6 +12,7 @@
 import { Redis } from "@upstash/redis";
 import { childLogger } from "./logger.js";
 import { redisCredentials } from "./redisConfig.js";
+import type { ScrapedArticle } from "../../src/types.js";
 
 const log = childLogger({ module: "cache" });
 
@@ -21,7 +22,8 @@ const log = childLogger({ module: "cache" });
 
 let client: Redis | null = null;
 
-function getClient(): Redis | null {
+/** The shared Redis client, or null when Redis is not configured. */
+export function getClient(): Redis | null {
   if (client) return client;
 
   const credentials = redisCredentials();
@@ -138,7 +140,8 @@ export async function cacheHealth(): Promise<{
 
 function articlesKey(source?: string): string {
   const base = "scrape:articles";
-  return source ? `${base}:${sourceSlug(source)}` : `${base}:all`;
+  // v2 records when the check ran.
+  return source ? `${base}:${sourceSlug(source)}` : `${base}:all:v2`;
 }
 
 function sourceSlug(name: string): string {
@@ -164,14 +167,20 @@ export async function setCachedArticles(
   return cacheSet(articlesKey(source), data, ttl);
 }
 
-/** Cache-fetch aggregated articles from ALL sources. */
-export async function getCachedAllArticles(): Promise<unknown | null> {
-  return cacheGet<unknown>(articlesKey());
+/** One check of every source. */
+export interface NewsSnapshot {
+  articles: ScrapedArticle[];
+  /** ISO date. */
+  checkedAt: string;
+}
+
+export async function getCachedAllArticles(): Promise<NewsSnapshot | null> {
+  return cacheGet<NewsSnapshot>(articlesKey());
 }
 
 /** Store aggregated all‑source articles. */
 export async function setCachedAllArticles(
-  data: unknown,
+  data: NewsSnapshot,
   ttl = TTL.ALL_ARTICLES,
 ): Promise<void> {
   return cacheSet(articlesKey(), data, ttl);
@@ -185,17 +194,28 @@ export async function invalidateArticleCaches(): Promise<void> {
 }
 
 //
-// Comparison-result cache keys
+// Finished comparisons by topic
 //
 
-function comparisonKey(topicHash: string): string {
-  // Bump the version when the result shape changes. v4 has cited evidence.
-  return `compare:result:v5:${topicHash}`;
+/**
+ * Points to the comparison's own record and holds no copy of the result, so
+ * deleting that record leaves nothing behind.
+ */
+interface ComparisonPointer {
+  id: string;
+  finishedAt: number;
 }
+
+function comparisonKey(topicHash: string): string {
+  // Bump the version when the result shape or its checks change.
+  return `compare:id:v7:${topicHash}`;
+}
+
+export const normaliseTopic = (topic: string): string => topic.toLowerCase().replace(/\s+/g, " ").trim();
 
 /** Simple hash for topic normalisation (not crypto-secure, just for keys). */
 export function hashTopic(topic: string): string {
-  const normalized = topic.toLowerCase().replace(/\s+/g, " ").trim();
+  const normalized = normaliseTopic(topic);
   let hash = 0;
   for (let i = 0; i < normalized.length; i++) {
     const char = normalized.charCodeAt(i);
@@ -205,28 +225,15 @@ export function hashTopic(topic: string): string {
   return Math.abs(hash).toString(36);
 }
 
-/** Cache-fetch a comparison result. */
-export async function getCachedComparison(
-  topic: string,
-): Promise<{ data: unknown; stale: boolean } | null> {
-  const key = comparisonKey(hashTopic(topic));
-  const raw = await cacheGet<{ data: unknown; cachedAt: string }>(key);
-  if (!raw) return null;
-
-  const age = Date.now() - new Date(raw.cachedAt).getTime();
-  const stale = age > 43_200_000; // stale after 12 h (half the 24 h TTL)
-
-  return { data: raw.data, stale };
+/** The ID of a recent comparison of this topic, if one finished within `maxAgeMs`. */
+export async function getRecentComparisonId(topic: string, maxAgeMs: number): Promise<string | null> {
+  const pointer = await cacheGet<ComparisonPointer>(comparisonKey(hashTopic(topic)));
+  return pointer && Date.now() - pointer.finishedAt < maxAgeMs ? pointer.id : null;
 }
 
-/** Store a comparison result in cache. */
-export async function setCachedComparison(
-  topic: string,
-  data: unknown,
-  ttl = TTL.COMPARISON,
-): Promise<void> {
-  const key = comparisonKey(hashTopic(topic));
-  return cacheSet(key, { data, cachedAt: new Date().toISOString() }, ttl);
+export async function setRecentComparisonId(topic: string, id: string): Promise<void> {
+  const pointer: ComparisonPointer = { id, finishedAt: Date.now() };
+  return cacheSet(comparisonKey(hashTopic(topic)), pointer, TTL.COMPARISON);
 }
 
 //
@@ -268,7 +275,7 @@ export async function setCachedFinancialBrief(data: unknown): Promise<void> {
 //
 
 function checkpointKey(topicHash: string, stageName: string): string {
-  return `cmp:v4:${topicHash}:stage:${stageName}`;
+  return `cmp:v6:${topicHash}:stage:${stageName}`;
 }
 
 /** Compute a quick content hash for the article set (for invalidation). */
