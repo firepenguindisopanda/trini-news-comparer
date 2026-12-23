@@ -12,9 +12,16 @@ pipeline {
             }
         }
 
-        stage('Lint') {
+        // A failure in either stage stops the pipeline before Deploy.
+        stage('Type check') {
             steps {
-                sh 'docker run --rm -v "$PWD:/app" -w /app node:22-alpine npm run lint 2>/dev/null || echo "No linter configured"'
+                sh 'docker run --rm -v "$PWD:/app" -w /app node:22-alpine npm run lint'
+            }
+        }
+
+        stage('Test') {
+            steps {
+                sh 'docker run --rm -v "$PWD:/app" -w /app node:22-alpine npm test'
             }
         }
 
