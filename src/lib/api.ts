@@ -53,7 +53,11 @@ export async function startComparison(topic: string, rerun = false): Promise<str
   });
 
   if (res.status === 429) {
-    const seconds = Number((await res.json().catch(() => null))?.retryAfterSeconds);
+    const body = await res.json().catch(() => null);
+    if (body?.dailyLimit) {
+      throw new ApiError("We've reached today's limit for new comparisons. You can start one after midnight, Trinidad time.", true);
+    }
+    const seconds = Number(body?.retryAfterSeconds);
     const wait = seconds > 0 ? plural(seconds, "second") : "a minute";
     throw new ApiError(`That's a lot of comparisons in a short time. You can start another in ${wait}.`, true);
   }

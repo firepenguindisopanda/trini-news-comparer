@@ -16,6 +16,7 @@ import { buildPool } from "./server/services/headlinePool.js";
 import { groupStories } from "./server/services/storyGroups.js";
 import logger, { childLogger } from "./server/services/logger.js";
 import { ComparisonStore, START } from "./server/services/comparisonStore.js";
+import { DailyLimit, dailyLimit, secondsUntilReset } from "./server/services/dailyLimit.js";
 import { requireAdmin } from "./server/middleware/requireAdmin.js";
 import { RERUN_AFTER_MS } from "./src/lib/comparisonRules.js";
 import { OUTLETS } from "./src/lib/outlets.js";
@@ -45,6 +46,7 @@ if (orchestrator) {
 }
 
 const comparisons = new ComparisonStore(getClient());
+const dailyComparisons = new DailyLimit(dailyLimit());
 
 // Input guardrail classifier (layer 3: NIM topic check)
 const inputClassifier = nvidiaApiKey
@@ -143,6 +145,26 @@ app.post(
       return;
     }
 
+    // Send the reader to a recent comparison of the same topic, if there is one.
+    // Asking for a rerun only skips results that are old enough to have changed.
+    const maxAge = req.body.rerun === true ? RERUN_AFTER_MS : TTL.COMPARISON * 1000;
+    const recentId = await findRecentComparison(topic, maxAge);
+    if (recentId) {
+      res.status(202).json({ sessionId: recentId, status: "completed" });
+      return;
+    }
+
+    // Only the AI needs rationing. Taken before the topic check, which uses the AI too.
+    const slot = orchestrator ? await dailyComparisons.take() : undefined;
+    if (slot === null) {
+      res.status(429).json({
+        error: "Today's limit for new comparisons has been reached.",
+        dailyLimit: true,
+        retryAfterSeconds: secondsUntilReset(),
+      });
+      return;
+    }
+
     // Fetch cached articles to check if the topic matches a known headline
     let knownHeadlines: string[] = [];
     try {
@@ -154,16 +176,8 @@ app.post(
     // Input guardrail (3 layers: structural -> regex -> NIM classifier)
     const guardrailResult = await checkInput(topic, inputClassifier, knownHeadlines);
     if (!guardrailResult.allowed) {
+      await slot?.giveBack();
       res.status(202).json({ status: "rejected", message: guardrailResult.reason });
-      return;
-    }
-
-    // Send the reader to a recent comparison of the same topic, if there is one.
-    // Asking for a rerun only skips results that are old enough to have changed.
-    const maxAge = req.body.rerun === true ? RERUN_AFTER_MS : TTL.COMPARISON * 1000;
-    const recentId = await findRecentComparison(topic, maxAge);
-    if (recentId) {
-      res.status(202).json({ sessionId: recentId, status: "completed" });
       return;
     }
 

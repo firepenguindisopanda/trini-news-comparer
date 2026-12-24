@@ -23,6 +23,7 @@ const LIMITS = [
   "“Not in the articles we read” never means an outlet ignored something. It may have covered it elsewhere. We say it only when we read its articles in full, they came out late enough, and a separate check found nothing.",
   "A quote can be real and still be a loose fit for the statement above it.",
   "Descriptions of a single outlet's coverage don't get the second check.",
+  "We can only run a set number of new comparisons each day, shared by everyone. After that you can still read headlines and open finished comparisons. New ones start again at midnight, Trinidad time.",
   "This doesn't replace the original reporting. We show short quotes and link to the articles, which belong to their publishers.",
 ];
 

@@ -68,7 +68,7 @@ NVIDIA retires hosted models from time to time. Its list also includes some mode
 |-----------|------|
 | **AI pipeline** | Topic expansion -> article matching -> per-source analysis and fact checks -> cross-source synthesis -> verification |
 | **Circuit Breaker** | After 3 consecutive failures the NVIDIA calls fail-fast for 30s, protecting downstream costs |
-| **Redis Cache** | Upstash Redis for scraped articles (5 minutes), headlines to compare (two days after they were last listed) and finished comparisons (30 days, reused for repeat searches for 24 hours), plus rate limiting |
+| **Redis Cache** | Upstash Redis for scraped articles (5 minutes), headlines to compare (two days after they were last listed) and finished comparisons (30 days, reused for repeat searches for 24 hours), plus the request limits and the daily comparison limit |
 | **Pusher Channels** | Optional. Tells the page to refresh its progress at once, instead of at its next 3-second check |
 | **Background Worker** | Separate process that scrapes all sources every 5 minutes to keep the cache warm |
 
@@ -226,6 +226,7 @@ After that, every push to `main` goes live once its checks pass.
 | `VITE_PUSHER_CLUSTER` | No | `us2` | Must match `PUSHER_CLUSTER` |
 | `PORT` | No | `3000` | Port the server listens on. Render sets it |
 | `CLIENT_IP_HEADER` | No | - | Header holding the visitor's address, for the request limits. Only use one your host overwrites: `cf-connecting-ip` on Render, `x-real-ip` behind the example Nginx. Without it, everyone behind a proxy shares one limit |
+| `DAILY_COMPARISON_LIMIT` | No | `100` | New comparisons allowed each day for all visitors together, counted from midnight in Trinidad. Reused comparisons and rejected topics don't count. `0` stops new ones |
 | `WORKER_SCRAPE_INTERVAL_MINUTES` | No | `5` | Background scrape interval |
 
 ---

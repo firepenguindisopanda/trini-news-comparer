@@ -14,6 +14,13 @@ it("says how long to wait after too many comparisons, and offers the headlines",
   await expect(startComparison("WASA")).rejects.toThrow("in a minute");
 });
 
+it("says when new comparisons start again after the daily limit", async () => {
+  answer(429, { dailyLimit: true, retryAfterSeconds: 30000 });
+  await expect(startComparison("WASA")).rejects.toMatchObject({
+    message: expect.stringContaining("after midnight, Trinidad time"), offerHeadlines: true,
+  });
+});
+
 it("passes on why a topic was turned away, and offers the headlines", async () => {
   answer(202, { status: "rejected", message: "We couldn't match that to a news topic." });
   await expect(startComparison("write a poem")).rejects.toMatchObject({
