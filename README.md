@@ -58,7 +58,7 @@ The app reads article text only where the outlet's rules allow it, and every quo
 
 ### Choosing AI models
 
-Fast steps use `nvidia/nemotron-3.5-lightning-30b-a3b`, matching and the comparison use `nvidia/nemotron-3.5-super-vl-120b-a12b`, and checking uses `nvidia/nemotron-3-ultra-550b-a55b`. Set `NVIDIA_MODEL` to use one model for everything, or use a per-role variable from the [configuration reference](#configuration-reference).
+Fast steps use `nvidia/nemotron-3.5-lightning-30b-a3b`. Matching, the comparison and the check on it use `nvidia/nemotron-3.5-super-vl-120b-a12b`. A second model for the check would be stronger, so set `NVIDIA_VERIFIER_MODEL` if your account can call another large one. Set `NVIDIA_MODEL` to use one model for everything, or use a per-role variable from the [configuration reference](#configuration-reference).
 
 NVIDIA retires hosted models from time to time. Its list also includes some models your account may not be able to call. If the logs show HTTP 404 or 410, choose a current model from [build.nvidia.com](https://build.nvidia.com/models).
 
@@ -209,9 +209,9 @@ After that, every push to `main` goes live once its checks pass.
 | `NVIDIA_MATCHER_MODEL` | No | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Article matcher |
 | `NVIDIA_ANALYST_MODEL` | No | `nvidia/nemotron-3.5-lightning-30b-a3b` | Per-source analyst |
 | `NVIDIA_SYNTHESIZER_MODEL` | No | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Cross-source synthesizer |
-| `NVIDIA_VERIFIER_MODEL` | No | `nvidia/nemotron-3-ultra-550b-a55b` | Verifier |
+| `NVIDIA_VERIFIER_MODEL` | No | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Verifier |
 | `NVIDIA_GUARDRAIL_MODEL` | No | `nvidia/nemotron-3.5-lightning-30b-a3b` | Input and output safety checks |
-| `NVIDIA_FALLBACK_SYNTHESIZER_MODEL` | No | `nvidia/nemotron-3-ultra-550b-a55b` | Used when the first synthesis has low confidence |
+| `NVIDIA_FALLBACK_SYNTHESIZER_MODEL` | No | `nvidia/nemotron-3.5-lightning-30b-a3b` | Used when the first synthesis fails |
 | `LANGSMITH_TRACING` | No | `false` | Set to `true` to trace AI calls. Sends topics, article text, prompts and replies to LangSmith |
 | `LANGSMITH_API_KEY` | No | - | LangSmith key |
 | `LANGSMITH_ENDPOINT` | No | `https://api.smith.langchain.com` | LangSmith API address |

@@ -5,12 +5,10 @@
  * that some accounts cannot call. HTTP 404 or 410 means: pick another one.
  */
 
-/** Fast model for the high-volume steps. */
+/** Fast model for the high-volume steps. Also rewrites the comparison if MEDIUM's attempt fails. */
 const SMALL = "nvidia/nemotron-3.5-lightning-30b-a3b";
-/** Picks relevant headlines and writes the comparison. */
+/** Picks relevant headlines, writes the comparison and checks it. */
 const MEDIUM = "nvidia/nemotron-3.5-super-vl-120b-a12b";
-/** Checks the comparison, and rewrites it if the first attempt fails. */
-const LARGE = "nvidia/nemotron-3-ultra-550b-a55b";
 
 export interface ModelConfig {
   expanderModel: string;
@@ -30,8 +28,8 @@ export function resolveModels(env: Record<string, string | undefined>): ModelCon
     matcherModel: env.NVIDIA_MATCHER_MODEL || all || MEDIUM,
     analystModel: env.NVIDIA_ANALYST_MODEL || all || SMALL,
     synthesizerModel: env.NVIDIA_SYNTHESIZER_MODEL || all || MEDIUM,
-    fallbackSynthesizerModel: env.NVIDIA_FALLBACK_SYNTHESIZER_MODEL || all || LARGE,
-    verifierModel: env.NVIDIA_VERIFIER_MODEL || all || LARGE,
+    fallbackSynthesizerModel: env.NVIDIA_FALLBACK_SYNTHESIZER_MODEL || all || SMALL,
+    verifierModel: env.NVIDIA_VERIFIER_MODEL || all || MEDIUM,
     guardrailModel: env.NVIDIA_GUARDRAIL_MODEL || all || SMALL,
   };
 }
