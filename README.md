@@ -225,6 +225,7 @@ After that, every push to `main` goes live once its checks pass.
 | `VITE_PUSHER_KEY` | No | - | Must match `PUSHER_KEY` (inlined into frontend bundle) |
 | `VITE_PUSHER_CLUSTER` | No | `us2` | Must match `PUSHER_CLUSTER` |
 | `PORT` | No | `3000` | Port the server listens on. Render sets it |
+| `CLIENT_IP_HEADER` | No | - | Header holding the visitor's address, for the request limits. Only use one your host overwrites: `cf-connecting-ip` on Render, `x-real-ip` behind the example Nginx. Without it, everyone behind a proxy shares one limit |
 | `WORKER_SCRAPE_INTERVAL_MINUTES` | No | `5` | Background scrape interval |
 
 ---

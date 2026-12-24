@@ -40,6 +40,8 @@ services:
       - VITE_PUSHER_KEY=${VITE_PUSHER_KEY}
       - VITE_PUSHER_CLUSTER=${VITE_PUSHER_CLUSTER:-us2}
       - APP_URL=${APP_URL:-http://localhost:3000}
+      # Set by Nginx, which overwrites whatever the visitor sent
+      - CLIENT_IP_HEADER=x-real-ip
     env_file:
       - .env
     healthcheck:
